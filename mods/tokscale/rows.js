@@ -1,0 +1,525 @@
+import { div } from "gpui-kit";
+import { h_flex, v_flex } from "gpui-base";
+import {
+  accountName,
+  codexWeeklyCapacityInfo,
+  elapsedText,
+  fullDateTime,
+  metricFacts,
+  parsedDate,
+  providerKey,
+  resetCreditCountdown,
+  shortDate,
+} from "./quota.js";
+
+const EXHAUSTED_BAR = "#5c1a1a";
+
+function providerTitle(provider) {
+  return provider === "cursor" ? "Cursor" : "Codex";
+}
+
+function toolbarButton({ id, label, icon, tooltip, t, compact, loading = false, color, onClick }) {
+  return div().id(id).flex_none()
+    .when(compact, (el) => el.w(20).h(20).p(0).flex().items_center().justify_center())
+    .when(!compact, (el) => el.px(6).p(4))
+    .rounded(5).bg(loading ? t.surface : t.raised).text_size(compact ? 12 : 10)
+    .text_color(loading ? t.muted : color ?? t.foreground)
+    .tooltip(tooltip)
+    .when(!loading, (el) => el.hover((style) => style.bg(t.hover))
+      .on_click((_event, cx) => onClick(cx)))
+    .child(compact ? icon : label);
+}
+
+function listedResetCredits(output) {
+  const credits = output?.reset_credits?.credits;
+  if (!Array.isArray(credits)) return [];
+  return credits
+    .filter((credit) => credit?.status === "available" && parsedDate(credit?.expires_at))
+    .sort((a, b) => new Date(a.expires_at).getTime() - new Date(b.expires_at).getTime());
+}
+
+function metricRow(metric, t, id, provider, now, weeklyCapacity) {
+  const facts = metricFacts(metric, provider, now, t, weeklyCapacity);
+  const details = [
+    facts.reset && facts.resetTooltip
+      ? (facts.highlightReset || facts.urgentReset
+        ? div().px(4).p(2).rounded(4).bg(t.raised).text_size(9).font_semibold()
+          .text_color(facts.urgentReset ? t.blocked : (t.ansi3 ?? t.accent))
+          .tooltip(`Resets in ${facts.resetTooltip}`).child(facts.reset)
+        : div().text_size(9).text_color(t.dim).tooltip(`Resets in ${facts.resetTooltip}`).child(facts.reset))
+      : null,
+    facts.daily !== null && facts.showPace
+      ? div().text_size(9).text_color(facts.paceColor).tooltip(facts.dailyTooltip)
+        .child(facts.paceLabel)
+      : null,
+    facts.weeklyStatus
+      ? div().text_size(9).text_color(facts.weeklyStatus.color).tooltip(facts.weeklyStatus.tooltip)
+        .child(facts.weeklyStatus.label)
+      : facts.showTrend
+      ? div().text_size(9).text_color(facts.trend.color).tooltip(facts.trend.tooltip)
+        .child(facts.trend.label)
+      : null,
+  ].filter(Boolean);
+  const children = [
+    h_flex().items_center().justify_between().gap(6).children([
+      div().flex_1().truncate().text_size(10).text_color(t.foreground).child(facts.quotaLabel),
+      div().flex_none().text_size(10).text_color(facts.color).font_semibold().child(facts.remainingText),
+    ]),
+    facts.validPercent
+      ? (facts.spent
+        ? div().h(4).w_full().rounded(2).bg(EXHAUSTED_BAR)
+        : h_flex().h(4).gap(1).children(Array.from({ length: 10 }, (_, index) => {
+          const segmentFill = Math.max(0, Math.min(1, facts.value / 10 - index)) * 100;
+          return div().flex_1().h(4).rounded(2).bg(t.raised)
+            .child(div().w(`${segmentFill}%`).h(4).rounded(2).bg(facts.color));
+        })))
+      : null,
+    details.length ? h_flex().items_center().justify_between().gap(4).children(details) : null,
+  ].filter(Boolean);
+
+  return v_flex().id(id).gap(4).children(children);
+}
+
+function compactMetricRow(metric, index, provider, t, now, weeklyCapacity) {
+  const facts = metricFacts(metric, provider, now, t, weeklyCapacity);
+  const label = facts.quotaLabel;
+  const shortLabel = provider === "cursor"
+    ? (/other/i.test(label) ? "OM" : /model/i.test(label) ? "CM" : label.slice(0, 2))
+    : (/weekly|week/i.test(label) ? "Wk" : /^5h$/i.test(label) ? "5h" : label.slice(0, 2));
+  const tooltip = [
+    `${providerTitle(provider)} · ${label}`,
+    facts.unavailableText,
+    facts.reset ? `Resets in ${facts.reset}${facts.resetTooltip ? ` · ${facts.resetTooltip}` : ""}` : null,
+    facts.showTrend && facts.trend?.exhaustion ? facts.trend.tooltip : null,
+    facts.weeklyStatus ? `${facts.weeklyStatus.label}: ${facts.weeklyStatus.tooltip}` : null,
+  ].filter(Boolean).join("\n");
+
+  return v_flex().id(`compact-metric-${provider}-${index}`).w(34).gap(2).tooltip(tooltip)
+    .children([
+      h_flex().items_center().justify_between().children([
+        div().text_size(8).text_color(t.dim).child(shortLabel),
+        div().text_size(8).text_color(facts.validPercent ? facts.color : t.muted).font_semibold()
+          .child(facts.remainingPercentText ?? "—"),
+      ]),
+      div().w(34).h(3).rounded(2).bg(facts.spent ? EXHAUSTED_BAR : t.raised)
+        .when(!facts.spent, (el) => el.child(div().w(`${facts.value}%`).h(3).rounded(2).bg(facts.color))),
+    ]);
+}
+
+function compactProvider(output, index, t, now, showFullName) {
+  const provider = providerKey(output);
+  const name = providerTitle(provider);
+  const metrics = Array.isArray(output.metrics) ? output.metrics : [];
+  const weeklyCapacity = provider === "codex" ? codexWeeklyCapacityInfo(metrics, now) : null;
+  const resetCredits = listedResetCredits(output);
+  const availableCount = Math.max(resetCredits.length, Number(output?.reset_credits?.available_count) || 0);
+  const resetDetails = resetCredits.slice(0, 2).map((credit) => {
+    const countdown = resetCreditCountdown(credit.expires_at, now);
+    return countdown
+      ? `⚠ Codex reset expires in ${countdown} (${fullDateTime(credit.expires_at)})`
+      : `Codex reset available until ${fullDateTime(credit.expires_at)}`;
+  });
+  if (availableCount > 2) resetDetails.push(`+${availableCount - 2} resets available`);
+  const soonCredit = resetCredits.find((credit) => resetCreditCountdown(credit.expires_at, now));
+  const soonCountdown = soonCredit ? resetCreditCountdown(soonCredit.expires_at, now) : null;
+  const tooltip = [
+    `${name}${output.plan ? ` · ${output.plan}` : ""}`,
+    availableCount ? `${availableCount} resets available` : null,
+    ...resetDetails,
+  ].filter(Boolean).join("\n");
+  return v_flex().id(`compact-provider-${provider}-${index}`).w(36).items_center().gap(4)
+    .tooltip(tooltip)
+    .children([
+      div().w(36).truncate().text_center().text_size(9).font_semibold().text_color(t.foreground)
+        .child(showFullName ? name : provider === "cursor" ? "Cu" : "Co"),
+      soonCountdown
+        ? div().w(36).text_center().text_size(8).font_semibold().text_color(t.blocked)
+          .tooltip(`Available reset expires in ${soonCountdown} · ${fullDateTime(soonCredit.expires_at)}`)
+          .child(`⚠ ${soonCountdown.split(" ")[0]}`)
+        : null,
+      ...metrics.map((metric, metricIndex) =>
+        compactMetricRow(metric, metricIndex, provider, t, now, weeklyCapacity)),
+    ].filter(Boolean));
+}
+
+function fitResetCredits(credits, availableCount, state, creditKeys) {
+  const maxVisible = Math.min(credits.length, availableCount);
+  for (let visibleCount = maxVisible; visibleCount >= 0; visibleCount -= 1) {
+    const overflow = availableCount - visibleCount;
+    let needed = 0;
+    let measured = true;
+    for (let index = 0; index < visibleCount; index += 1) {
+      const width = state.credits[creditKeys[index]];
+      if (!Number.isFinite(width)) {
+        measured = false;
+        break;
+      }
+      needed += width;
+    }
+    if (!measured) return maxVisible;
+
+    if (overflow > 0) {
+      const label = `+${overflow}`;
+      const width = state.overflow[overflow] ?? label.length * 6;
+      needed += width;
+    }
+    const itemCount = visibleCount + (overflow > 0 ? 1 : 0);
+    needed += Math.max(0, itemCount - 1) * 4;
+    if (needed <= state.width) return visibleCount;
+  }
+  return 0;
+}
+
+function resetCreditsRow(output, t, now, rowKey, state, onMeasure) {
+  const resetCredits = output?.reset_credits;
+  if (!resetCredits || typeof resetCredits !== "object") return null;
+  const credits = listedResetCredits(output);
+  const creditKeys = credits.map((credit, index) => `${index}:${credit.expires_at}`);
+  const availableCount = Math.max(credits.length, Math.floor(Number(resetCredits.available_count) || 0));
+  const visibleCount = Number.isFinite(state.width)
+    ? fitResetCredits(credits, availableCount, state, creditKeys)
+    : credits.length;
+  const visible = credits.slice(0, visibleCount);
+  if (availableCount <= 0) return null;
+  const overflow = Math.max(0, availableCount - visible.length);
+  const items = visible.map((credit, index) => {
+    const date = shortDate(credit.expires_at);
+    const dateTime = fullDateTime(credit.expires_at);
+    const countdown = resetCreditCountdown(credit.expires_at, now);
+    const label = countdown ? `⚠ Expires in ${countdown}` : date ?? "Reset";
+    const tooltip = countdown
+      ? `⚠ Available reset expires in ${countdown}${dateTime ? ` · ${dateTime}` : ""}`
+      : dateTime ? `Expires in ${dateTime}` : credit.title ?? "Reset available";
+    const key = creditKeys[index];
+    return div().id(`reset-credit-${rowKey}-${index}`).flex_none()
+      .on_size_change((size, cx) => onMeasure("credits", key, size.width, cx))
+      .px(countdown ? 6 : 5).p(countdown ? 4 : 3).rounded(4).bg(t.raised)
+      .when(Boolean(countdown), (el) => el.border(1).border_color(t.blocked))
+      .text_size(countdown ? 10 : 9)
+      .when(Boolean(countdown), (el) => el.font_semibold())
+      .text_color(countdown ? t.blocked : t.foreground)
+      .tooltip(tooltip)
+      .child(label);
+  });
+  if (overflow > 0) {
+    const hiddenCredits = credits.slice(visible.length).map((credit) => {
+      const date = fullDateTime(credit.expires_at);
+      const countdown = resetCreditCountdown(credit.expires_at, now);
+      return countdown
+        ? `⚠ Expires in ${countdown}${date ? ` · ${date}` : ""}`
+        : date ? `Expires in ${date}` : "Reset available";
+    });
+    const hiddenCount = Math.max(0, overflow - hiddenCredits.length);
+    const tooltip = [
+      `${overflow} reset${overflow === 1 ? "" : "s"} hidden due to limited space`,
+      ...hiddenCredits,
+      hiddenCount > 0 ? `${hiddenCount} without expiration details` : null,
+    ].filter(Boolean).join("\n");
+    items.push(div().id(`reset-credit-overflow-${rowKey}`).flex_none()
+      .on_size_change((size, cx) => onMeasure("overflow", overflow, size.width, cx))
+      .text_size(9).text_color(t.muted).tooltip(tooltip).child(`+${overflow}`));
+  }
+
+  return h_flex().items_center().gap(6).children([
+    div().flex_none().text_size(9).text_color(t.muted).child("Resets:"),
+    h_flex().id(`reset-credit-list-${rowKey}`).flex_1().min_w(0).items_center().gap(4)
+      .overflow_x_hidden()
+      .on_size_change((size, cx) => onMeasure("row", "width", size.width, cx))
+      .children(items),
+  ]);
+}
+
+function providerCard(output, index, t, now, resetCreditState, onResetCreditMeasure, onCardMeasure) {
+  const title = output.provider || "AI provider";
+  const account = accountName(output);
+  const provider = providerKey(output);
+  const metrics = Array.isArray(output.metrics) ? output.metrics : [];
+  const weeklyCapacity = provider === "codex" ? codexWeeklyCapacityInfo(metrics, now) : null;
+  const metadata = provider === "codex" ? null : account;
+  const children = [
+    h_flex().items_center().justify_between().gap(6).children([
+      h_flex().items_baseline().gap(5).children([
+        div().text_size(12).font_semibold().text_color(t.foreground).child(title),
+        output.plan ? div().text_size(9).text_color(t.muted).child(output.plan) : null,
+      ].filter(Boolean)),
+      output.account?.is_active
+        ? div().text_size(9).text_color(t.muted).child("Active")
+        : null,
+    ].filter(Boolean)),
+    metadata ? div().text_size(9).text_color(t.muted).child(metadata) : null,
+    metrics.length
+      ? v_flex().gap(6).children(metrics.map((metric, metricIndex) =>
+        metricRow(metric, t, `metric-${provider}-${index}-${metricIndex}`, provider, now, weeklyCapacity)))
+      : div().text_size(10).text_color(t.dim).child("Tokscale returned no metrics for this account."),
+    output.credit_status?.unlimited
+      ? div().text_size(10).text_color(t.accent).child("No plan limit reported")
+      : null,
+    provider === "codex"
+      ? resetCreditsRow(output, t, now, index, resetCreditState, onResetCreditMeasure)
+      : null,
+  ].filter(Boolean);
+
+  return v_flex().id(`provider-${provider}-${index}`)
+    .on_size_change((size, cx) => onCardMeasure(provider, size.height, cx))
+    .gap(6).p(8)
+    .bg(t.surface).border(1).border_color(t.border).rounded(6).children(children);
+}
+
+export function estimatedFullHeight(outputs, error, measuredCardHeights = {}) {
+  const cardHeights = outputs.map((output) => {
+    const provider = providerKey(output);
+    const measured = measuredCardHeights[provider];
+    if (Number.isFinite(measured)) return measured;
+    const metrics = Array.isArray(output.metrics) ? output.metrics : [];
+    const rows = [15]; // provider title
+    if (provider !== "codex" && accountName(output)) rows.push(12);
+    if (metrics.length) rows.push(metrics.length * 42 + Math.max(0, metrics.length - 1) * 6);
+    else rows.push(12);
+    if (output.credit_status?.unlimited) rows.push(12);
+    if (provider === "codex" && output?.reset_credits?.available_count > 0) rows.push(20);
+    return 16 + rows.reduce((sum, height) => sum + height, 0) + Math.max(0, rows.length - 1) * 6;
+  });
+  const headerAndPadding = 16 + 6 + 18 + (error ? 18 : 0);
+  return headerAndPadding + cardHeights.reduce((sum, height) => sum + height, 0)
+    + Math.max(0, cardHeights.length - 1) * 6;
+}
+
+export function estimatedVerticalHeight(outputs) {
+  const rowCount = outputs.reduce((count, output) => {
+    const metrics = Array.isArray(output.metrics) ? output.metrics : [];
+    return count + Math.max(metrics.length, 1);
+  }, 0);
+  return 12 + 4 + 20 + rowCount * 14 + Math.max(0, rowCount - 1) * 2;
+}
+
+function verticalMetricRow(metric, provider, index, t, now, output, weeklyCapacity) {
+  const facts = metricFacts(metric, provider, now, t, weeklyCapacity);
+  const name = providerTitle(provider);
+  const account = accountName(output);
+  const tooltip = [
+    `${name}${output.plan ? ` · ${output.plan}` : ""}${account ? ` · ${account}` : ""}`,
+    facts.quotaLabel,
+    facts.unavailableText,
+    facts.reset ? `Resets in ${facts.reset}${facts.resetTooltip ? ` · ${facts.resetTooltip}` : ""}` : null,
+    facts.showTrend && facts.trend?.exhaustion ? facts.trend.tooltip : null,
+    facts.weeklyStatus ? `${facts.weeklyStatus.label}: ${facts.weeklyStatus.tooltip}` : null,
+  ].filter(Boolean).join("\n");
+
+  return h_flex().id(`vertical-metric-${provider}-${index}`).h(14).items_center().gap(6)
+    .tooltip(tooltip)
+    .children([
+      div().w(88).truncate().text_size(9).text_color(t.muted)
+        .child(`${name} · ${facts.quotaLabel}`),
+      div().flex_1().h(3).rounded(2).bg(facts.spent ? EXHAUSTED_BAR : t.raised)
+        .when(!facts.spent, (el) => el.child(div().w(`${facts.value}%`).h(3).rounded(2).bg(facts.color))),
+      div().w(34).text_size(9).text_color(facts.validPercent ? facts.color : t.muted).font_semibold()
+        .child(facts.validPercent ? `${Math.round(facts.value)}%` : "—"),
+    ]);
+}
+
+function verticalUnavailableRow(output, index, t) {
+  const provider = providerKey(output);
+  const name = providerTitle(provider);
+  return h_flex().id(`vertical-unavailable-${provider}-${index}`).h(14).items_center()
+    .text_size(9).text_color(t.dim)
+    .tooltip(`${name}: Tokscale returned no metrics for this account.`)
+    .child(`${name} · no data`);
+}
+
+export function verticalPanel({
+  t, now, outputs, loading, error, activeMode, updatedAt, width, canToggleMode,
+  onRefresh, onToggleMode, onSize,
+}) {
+  const compactActions = width < 360;
+  const statusTooltip = error
+    ? `Failed to query Tokscale: ${error}`
+    : activeMode
+      ? "Fast refresh: an agent is working"
+      : updatedAt
+        ? `Updated ${elapsedText(updatedAt, now)} ago`
+        : "Waiting for the first refresh";
+  const compactRows = outputs.flatMap((output, outputIndex) => {
+    const provider = providerKey(output);
+    const metrics = Array.isArray(output.metrics) ? output.metrics : [];
+    const weeklyCapacity = provider === "codex" ? codexWeeklyCapacityInfo(metrics, now) : null;
+    return metrics.length
+      ? metrics.map((metric, metricIndex) => verticalMetricRow(
+        metric, provider, `${outputIndex}-${metricIndex}`, t, now, output, weeklyCapacity,
+      ))
+      : [verticalUnavailableRow(output, outputIndex, t)];
+  });
+  return v_flex().id("tokscale-root").size_full().min_h(0).bg(t.chrome).p(6).gap(4)
+    .on_size_change((size, cx) => onSize(size, cx))
+    .children([
+      h_flex().id("tokscale-vertical-compact-header").h(20).flex_none()
+        .items_center().justify_between().gap(6).children([
+          h_flex().flex_1().min_w(0).items_center().gap(5)
+            .when(canToggleMode, (el) => el.cursor_pointer()
+              .tooltip("Double-click to show full mode")
+              .on_mouse_down("left", (event, cx) => {
+                if (event.click_count === 2) onToggleMode(cx);
+              }))
+            .children([
+              activeMode ? div().text_size(8).text_color(t.accent).child("●") : null,
+              div().text_size(11).font_semibold().text_color(t.foreground).child("AI Quotas"),
+            ].filter(Boolean)),
+          h_flex().items_center().gap(4).children([
+            toolbarButton({
+              id: "refresh-tokscale-vertical-compact",
+              label: "Refresh",
+              icon: loading ? "…" : "↻",
+              tooltip: statusTooltip,
+              t,
+              compact: compactActions,
+              loading,
+              color: error ? t.blocked : t.foreground,
+              onClick: onRefresh,
+            }),
+          ].filter(Boolean)),
+        ]),
+      v_flex().id("tokscale-vertical-compact-list").flex_1().min_h(0).gap(2)
+        .overflow_y_scrollbar().children(compactRows),
+    ]);
+}
+
+export function compactPanel({
+  t, now, outputs, loading, error, activeMode, updatedAt, showFullProviderName, onRefresh,
+}) {
+  const hasData = outputs.length > 0;
+  const statusTooltip = activeMode
+    ? "Fast refresh: an agent is working"
+    : error ?? (updatedAt ? `Updated ${elapsedText(updatedAt, now)} ago` : "Waiting for the first refresh");
+  const compactContent = hasData
+    ? v_flex().id("tokscale-compact-list").flex_1().min_h(0).w(36).items_center()
+      .gap(8).overflow_y_scrollbar()
+      .children(outputs.map((output, index) => compactProvider(output, index, t, now, showFullProviderName)))
+    : div().id("tokscale-compact-empty").w(28).h(24).flex().items_center().justify_center()
+      .text_size(12).text_color(error ? t.blocked : t.muted)
+      .tooltip(error ?? "Tokscale has not returned quotas yet")
+      .child(loading ? "…" : "—");
+  return v_flex().id("tokscale-root").size_full().min_h(0).bg(t.chrome).p(4).gap(6)
+    .items_center()
+    .children([
+      h_flex().id("refresh-tokscale-compact").w(32).h(24).flex_none().items_center()
+        .justify_center().gap(3).rounded(5).bg(loading ? t.surface : t.raised)
+        .text_color(loading ? t.muted : error ? t.blocked : activeMode ? t.accent : t.foreground)
+        .tooltip(statusTooltip)
+        .when(!loading, (el) => el.hover((style) => style.bg(t.hover))
+          .on_click((_event, cx) => onRefresh(cx)))
+        .children([
+          activeMode ? div().text_size(7).text_color(t.accent).child("●") : null,
+          div().text_size(12).child("↻"),
+        ].filter(Boolean)),
+      compactContent,
+    ]);
+}
+
+export function fullPanel({
+  t, now, outputs, loading, error, activeMode, updatedAt, width, canToggleMode,
+  onRefresh, onToggleMode, onSize, onCardMeasure, resetCreditLayouts, onResetCreditMeasure,
+}) {
+  const hasData = outputs.length > 0;
+  const compactHeader = width < 360;
+  const status = activeMode
+    ? "Fast refresh"
+    : error
+      ? "Failed to query Tokscale"
+      : loading
+        ? "Refreshing…"
+        : updatedAt
+          ? `Updated ${elapsedText(updatedAt, now)} ago`
+          : "Waiting for the first refresh";
+  const statusTooltip = activeMode
+    ? "Fast refresh: an agent is working"
+    : error
+      ? `Failed to query Tokscale: ${error}`
+      : loading
+        ? "Refreshing…"
+        : updatedAt
+          ? `Updated ${elapsedText(updatedAt, now)} ago`
+          : "Waiting for the first refresh";
+  const compactStatus = width < 220
+    ? activeMode ? "●" : error ? "!" : loading ? "…" : updatedAt ? "◷" : "·"
+    : activeMode
+      ? "Fast"
+      : error
+        ? "Error"
+        : loading
+          ? "…"
+          : updatedAt
+            ? elapsedText(updatedAt, now)
+            : "Waiting";
+  const statusColor = loading ? t.muted : activeMode ? t.accent : error ? t.blocked : t.dim;
+  const statusView = compactHeader
+    ? div().flex_none().text_size(width < 220 ? 10 : 9).font_semibold().text_color(statusColor)
+      .tooltip(statusTooltip).child(compactStatus)
+    : activeMode
+    ? h_flex().items_center().gap(4).px(5).p(2).rounded(4).bg(t.raised)
+      .tooltip(statusTooltip)
+      .children([
+        div().text_size(8).text_color(t.accent).child("●"),
+        div().text_size(9).font_semibold().text_color(t.accent).child(status),
+      ])
+    : div().flex_1().min_w(0).truncate().text_size(9).text_color(statusColor)
+      .tooltip(statusTooltip).child(status);
+  const children = [
+    h_flex().items_center().justify_between().gap(6).children([
+      h_flex().flex_1().min_w(0).items_center().gap(width < 220 ? 5 : 8)
+        .when(canToggleMode, (el) => el.cursor_pointer()
+          .tooltip("Double-click to switch to compact mode")
+          .on_mouse_down("left", (event, cx) => {
+            if (event.click_count === 2) onToggleMode(cx);
+          }))
+        .children([
+          div().min_w(0).truncate().text_size(12).font_semibold().text_color(t.foreground)
+            .child("AI Quotas"),
+          statusView,
+        ]),
+      h_flex().items_center().gap(4).children([
+        toolbarButton({
+          id: "refresh-tokscale",
+          label: "Refresh",
+          icon: loading ? "…" : "↻",
+          tooltip: "Refresh quotas",
+          t,
+          compact: compactHeader,
+          loading,
+          onClick: onRefresh,
+        }),
+      ].filter(Boolean)),
+    ]),
+    error
+      ? div().text_size(10).text_color(t.blocked).child(error)
+      : null,
+    hasData
+      ? v_flex().flex_1().gap(6).overflow_y_scrollbar()
+        .children(outputs.map((output, index) => {
+          const rowKey = String(index);
+          const resetCreditState = resetCreditLayouts[rowKey] ??= {
+            width: null,
+            credits: {},
+            overflow: {},
+          };
+          return providerCard(
+            output,
+            index,
+            t,
+            now,
+            resetCreditState,
+            (kind, key, width, cx) => onResetCreditMeasure(rowKey, kind, key, width, cx),
+            onCardMeasure,
+          );
+        }))
+      : v_flex().flex_1().items_center().justify_center().p(12)
+        .text_size(11).text_color(t.muted)
+        .child(loading
+          ? "Loading Cursor and Codex quotas…"
+          : error
+            ? "No recent data. Check Tokscale and your provider sessions."
+            : "Tokscale returned no quotas. Check your Cursor and Codex sessions."),
+  ].filter(Boolean);
+
+  return v_flex().id("tokscale-root").size_full().bg(t.chrome).p(8).gap(6)
+    .on_size_change((size, cx) => onSize(size, cx))
+    .children(children);
+}

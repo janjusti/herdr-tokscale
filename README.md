@@ -2,6 +2,8 @@
 
 A panel for viewing the Cursor and Codex quotas reported by Tokscale in Herdr.
 
+![Tokscale for Herdr](preview.png)
+
 ## Requirements
 
 - Herdr with mod support.

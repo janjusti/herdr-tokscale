@@ -1,5 +1,5 @@
 import { View } from "gpui-kit";
-import { agents, checking, exec, layout, run, settings, theme } from "herdr";
+import { agents, checking, exec, layout, run, settings, theme, window } from "herdr";
 import {
   COUNTDOWN_SECONDS_THRESHOLD_MS,
   resetCountdownDeadlines,
@@ -13,6 +13,14 @@ import {
   fullPanel,
   verticalPanel,
 } from "./rows.js";
+import { pollProviderStatus } from "./status.js";
+import {
+  checkTokscaleUpdate,
+  deferTokscaleUpdate,
+  installTokscaleUpdate,
+  readTokscaleUpdateState,
+  shouldCheckTokscaleUpdate,
+} from "./update.js";
 
 const TICK_MS = 60 * 1000;
 const ACTIVE_REFRESH_MS = 60 * 1000;
@@ -55,6 +63,10 @@ export default class Tokscale extends View {
     this.resetCountdownTimer = null;
     this.resetCreditLayouts = {};
     this.fullCardHeights = {};
+    this.providerStatuses = {};
+    this.updateState = readTokscaleUpdateState();
+    this.checkingUpdate = false;
+    this.installingUpdate = false;
     this.panelMode = "full";
     this.renderedMode = null;
     if (checking()) return;
@@ -65,7 +77,76 @@ export default class Tokscale extends View {
 
     this.refresh(cx);
     this.updateRefreshMode(cx);
-    cx.timer.every(TICK_MS, (cx) => this.updateRefreshMode(cx));
+    this.refreshProviderStatuses(cx);
+    this.checkUpdate(cx);
+    cx.timer.every(TICK_MS, (cx) => {
+      this.updateRefreshMode(cx);
+      this.refreshProviderStatuses(cx);
+      this.checkUpdate(cx);
+    });
+  }
+
+  checkUpdate(cx, force = false) {
+    if (this.checkingUpdate || this.installingUpdate) return;
+    if (!force && !window()?.visible) return;
+    if (!force && !shouldCheckTokscaleUpdate()) return;
+    this.checkingUpdate = true;
+    if (this.updateState?.status !== "available") {
+      this.updateState = { ...this.updateState, status: "checking", error: null };
+    }
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        this.updateState = await checkTokscaleUpdate(cx, { force });
+      } catch (error) {
+        this.updateState = {
+          ...this.updateState,
+          status: "error",
+          error: String(error?.message ?? error).slice(0, 180),
+        };
+      } finally {
+        this.checkingUpdate = false;
+        cx.notify();
+      }
+    });
+  }
+
+  installUpdate(cx) {
+    if (this.installingUpdate || this.updateState?.status !== "available") return;
+    this.installingUpdate = true;
+    this.updateState = { ...this.updateState, status: "installing", error: null };
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        this.updateState = await installTokscaleUpdate(cx);
+      } catch (error) {
+        this.updateState = {
+          ...readTokscaleUpdateState(),
+          status: "error",
+          error: String(error?.message ?? error).slice(0, 180),
+        };
+      } finally {
+        this.installingUpdate = false;
+        cx.notify();
+      }
+    });
+  }
+
+  deferUpdate(cx) {
+    this.updateState = deferTokscaleUpdate();
+    cx?.notify();
+  }
+
+  refreshProviderStatuses(cx) {
+    if (!window()?.visible) return;
+    for (const provider of TARGETS) {
+      cx.spawn(async (cx) => {
+        const status = await pollProviderStatus(provider, cx);
+        if (this.providerStatuses[provider] === status) return;
+        this.providerStatuses[provider] = status;
+        cx.notify();
+      });
+    }
   }
 
   updateRefreshMode(cx) {
@@ -215,8 +296,13 @@ export default class Tokscale extends View {
       error: this.error,
       activeMode: this.refreshInterval === ACTIVE_REFRESH_MS,
       updatedAt: this.updatedAt,
+      providerStatuses: this.providerStatuses,
+      updateState: this.updateState,
       canToggleMode: outputs.length > 0 && Boolean(findModNode(tree, "tokscale")?.id),
       onRefresh: (cx) => this.refresh(cx),
+      onCheckUpdate: (cx) => this.checkUpdate(cx, true),
+      onInstallUpdate: (cx) => this.installUpdate(cx),
+      onDeferUpdate: (cx) => this.deferUpdate(cx),
       onToggleMode: (cx) => this.togglePanelMode(cx, verticalCompact),
       onCardMeasure: (provider, height, cx) => this.recordProviderCardMeasure(provider, height, cx),
       onSize: (size, cx) => {

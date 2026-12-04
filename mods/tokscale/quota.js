@@ -7,6 +7,7 @@ const RESET_CREDIT_ALERT_MS = 5 * DAY_MS;
 const MONTH_CYCLE_MS = 30 * DAY_MS;
 const DAILY_PACE_HIDE_ABOVE_PP_PER_DAY = 3;
 const WEEKLY_5H_COMFORTABLE_INDEX = 0.9;
+const CODEX_WEEKLY_CAPACITY_SHOW_BELOW_REMAINING = 98;
 const RESET_HIGHLIGHT_BEFORE_MS = {
   cursor: 3 * DAY_MS,
   codexFiveHour: HOUR_MS,
@@ -161,6 +162,14 @@ function formatRemainingPercent(value) {
   if (value > 99 && value < 100) return ">99%";
   if (value < 5) return formatPercent(value);
   return `${Math.round(value)}%`;
+}
+
+function formatProvidedPercent(value, fallback) {
+  if (typeof value === "string") {
+    const text = value.trim();
+    if (text && Number.isFinite(Number(text))) return `${text}%`;
+  }
+  return `${fallback}%`;
 }
 
 function formatFixedNumber(value) {
@@ -322,14 +331,20 @@ function codexWeeklyCapacityStatus(info, t) {
   const roundedIndex = Number.isFinite(info.index) ? roundPoints(info.index) : Infinity;
   const indexText = Number.isFinite(info.index) ? `${formatFixedNumber(info.index)}×` : "∞×";
   const label = roundedIndex > 1
-    ? `Weekly quota may remain · ${indexText}`
-    : roundedIndex > WEEKLY_5H_COMFORTABLE_INDEX ? "Tight" : "Comfortable";
+    ? "Over"
+    : roundedIndex > WEEKLY_5H_COMFORTABLE_INDEX ? "Near" : "Fits";
   const color = roundedIndex > 1
     ? t.blocked
     : roundedIndex > WEEKLY_5H_COMFORTABLE_INDEX ? (t.ansi3 ?? t.muted) : (t.ansi2 ?? t.accent);
+  const estimate = roundedIndex > 1
+    ? "Projected 5h capacity may fall short of the remaining weekly quota."
+    : roundedIndex > WEEKLY_5H_COMFORTABLE_INDEX
+      ? "Projected 5h capacity is close to the remaining weekly quota."
+      : "The remaining weekly quota fits within projected 5h capacity.";
   const tooltip = [
     `Index ${indexText} · weekly remaining ÷ 5h capacity`,
     `${formatFixedNumber(info.weeklyCyclesNeeded)} cycles needed · ${formatFixedNumber(info.fiveHourCapacityAvailable)} available before reset`,
+    estimate,
   ].join("\n");
   return { label, color, tooltip };
 }
@@ -378,6 +393,9 @@ export function metricFacts(metric, provider, now, t, weeklyCapacity) {
   const validPercent = Number.isFinite(remaining);
   const value = validPercent ? Math.max(0, Math.min(100, remaining)) : 0;
   const remainingPercentText = validPercent ? formatRemainingPercent(value) : null;
+  const remainingTooltipPercent = validPercent
+    ? formatProvidedPercent(metric?.remaining_percent, remaining)
+    : null;
   const quotaLabel = String(metric?.label ?? "Quota");
   const customLabel = typeof metric?.remaining_label === "string" && metric.remaining_label.trim()
     ? metric.remaining_label.trim()
@@ -387,10 +405,12 @@ export function metricFacts(metric, provider, now, t, weeklyCapacity) {
   const daily = validPercent ? dailyPaceInfo(metric, provider, value, now) : null;
   const trend = validPercent ? trendInfo(metric, provider, value, now, t, daily) : null;
   const isCodexWeekly = provider === "codex" && /weekly|week/i.test(quotaLabel);
+  const hideCodexWeeklyDetails = isCodexWeekly
+    && (!validPercent || value >= CODEX_WEEKLY_CAPACITY_SHOW_BELOW_REMAINING);
   const hideUsageMessages = validPercent && value > 99;
-  const showTrend = !hideUsageMessages && Boolean(trend)
+  const showTrend = !hideCodexWeeklyDetails && !hideUsageMessages && Boolean(trend)
     && roundPoints(trend.headroomDifference) <= 3;
-  const showPace = !hideUsageMessages && Boolean(daily)
+  const showPace = !hideCodexWeeklyDetails && !hideUsageMessages && Boolean(daily)
     && Number.isFinite(daily.delta)
     && roundPoints(daily.delta) <= DAILY_PACE_HIDE_ABOVE_PP_PER_DAY;
   return {
@@ -402,7 +422,7 @@ export function metricFacts(metric, provider, now, t, weeklyCapacity) {
     remainingText: customLabel
       ?? (validPercent ? `${remainingPercentText} remaining` : "Unavailable"),
     remainingPercentText,
-    unavailableText: validPercent ? `${remainingPercentText} remaining` : "Quota unavailable",
+    unavailableText: validPercent ? `${remainingTooltipPercent} remaining` : "Quota unavailable",
     reset: resetText(metric?.resets_at, now),
     resetTooltip: fullDateTime(metric?.resets_at),
     urgentReset: Boolean(resetDate && resetDate.getTime() > now
@@ -412,7 +432,9 @@ export function metricFacts(metric, provider, now, t, weeklyCapacity) {
       && resetDate.getTime() - now < highlightBefore),
     daily,
     trend,
-    weeklyStatus: isCodexWeekly ? codexWeeklyCapacityStatus(weeklyCapacity, t) : null,
+    weeklyStatus: isCodexWeekly && !hideCodexWeeklyDetails
+      ? codexWeeklyCapacityStatus(weeklyCapacity, t)
+      : null,
     showPace,
     showTrend,
     paceColor: daily ? dailyPaceColor(daily.delta, t) : null,

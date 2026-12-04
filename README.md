@@ -32,8 +32,12 @@ The refresh button fetches quotas immediately. When data is available and the si
 
 If the terminal can find `tokscale` but Herdr cannot, make sure the executable is available in the environment used to start the app.
 
+## Updates
+
+The panel checks the published version in `janjusti/herdr-tokscale` on GitHub at most once every 24 hours while the Herdr window is visible. If the published version is newer than the local version in `mods/tokscale/version.json`, the panel offers **Update** and **Later**. Updating replaces the files in `mods/tokscale` with the files from that published commit and hot reloads the mod. **Later** snoozes that version for seven days. The update icon in the panel can also check immediately. Increment `version.json` for each mod code release; local code edits without a version bump do not trigger an update.
+
 ## Privacy
 
-The mod runs `tokscale usage --json` locally and may display an account name or email, plan, and quotas. It stores only the display-mode preference in `localStorage`. Tokscale itself controls its credential and network access behavior.
+The mod runs `tokscale usage --json` locally and may display an account name or email, plan, and quotas. It stores the display-mode preference and update-check state in `localStorage`. Update checks contact GitHub; they do not send Tokscale usage or account data. Installing an update downloads the published mod files and replaces the matching files under `mods/tokscale`.
 
 Pace and exhaustion projections are estimates based on the returned data, not guarantees of future usage.

@@ -14,9 +14,9 @@ Follow Tokscale's [official installation instructions](https://github.com/junhoy
 
 ## Install in Herdr
 
-Ask your Herdr agent to add this repository as a mod and place a block with `content: { "mod": "tokscale" }` in a layout column. Unless you specify another location, place it in the left sidebar below the Agents list. If the layout is shipped with Herdr, duplicate it before editing.
+Ask your Herdr agent: `Read ~/.config/herdr-app/AGENTS.md, then add this mod from https://github.com/janjusti/herdr-tokscale`. Add a block with `content: { "mod": "tokscale" }` to a layout column; the recommended spot is the left sidebar below the Agents list. If you want to add it to a shipped layout, duplicate that layout first and edit the copy.
 
-In the default layout, append this block to `sidebar-lists.children`, immediately after `agents`:
+In a personal copy of the default layout, add this block to `sidebar-lists.children`, immediately after `agents`:
 
 ```json
 {
@@ -38,6 +38,8 @@ The panel checks the published version in `janjusti/herdr-tokscale` on GitHub at
 
 ## Privacy
 
-The mod runs `tokscale usage --json` locally and may display an account name or email, plan, and quotas. It stores panel preferences and update mode in a structured Tokscale settings value in Herdr shared state; update-check status is stored separately there. Update checks contact GitHub; they do not send Tokscale usage or account data. Installing an update downloads the published mod files and replaces the matching files under `mods/tokscale`.
+The mod runs `tokscale usage --json` locally. Tokscale may read locally configured provider credentials and query provider APIs to retrieve quotas; the panel may display an account name or email, plan, and quota values. While the Herdr window is visible, the panel also fetches public status feeds for Codex CLI (`status.openai.com/feed.rss`) and Grok Build and Cursor CLI (`status.x.ai/feed.xml`), normally every five minutes, to show active incidents. Update checks contact GitHub at most once every 24 hours; installing an update downloads the published mod files from GitHub and replaces the matching files under `mods/tokscale`. Status-feed and update requests do not include Tokscale usage output or account details.
+
+Panel preferences and update mode are stored in a structured Tokscale settings value in Herdr shared state; update-check status is stored separately there. Installing an update replaces the managed files; it does not merge or preserve local edits to those files.
 
 Pace and exhaustion projections are estimates based on the returned data, not guarantees of future usage.

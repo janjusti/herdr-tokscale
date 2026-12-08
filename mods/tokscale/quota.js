@@ -2,12 +2,14 @@ const MINUTE_MS = 60 * 1000;
 const HOUR_MS = 60 * MINUTE_MS;
 const DAY_MS = 24 * HOUR_MS;
 const DURATION_DETAIL_LIMIT_MS = 3 * DAY_MS;
+const RESET_CLOCK_BEFORE_MS = 12 * HOUR_MS;
 export const COUNTDOWN_SECONDS_THRESHOLD_MS = 10 * MINUTE_MS;
 const RESET_CREDIT_ALERT_MS = 5 * DAY_MS;
 const MONTH_CYCLE_MS = 30 * DAY_MS;
 const DAILY_PACE_HIDE_ABOVE_PP_PER_DAY = 3;
-const WEEKLY_5H_COMFORTABLE_INDEX = 0.9;
-const CODEX_WEEKLY_CAPACITY_SHOW_BELOW_REMAINING = 98;
+const CODEX_WEEKLY_USE_MORE_INDEX = 1.1;
+const CODEX_WEEKLY_MIN_PROGRESS_PERCENT = 10;
+const CODEX_WEEKLY_MIN_USAGE_PERCENT = 2;
 const RESET_HIGHLIGHT_BEFORE_MS = {
   cursor: 3 * DAY_MS,
   codexFiveHour: HOUR_MS,
@@ -40,18 +42,22 @@ function resetText(value, now) {
   const date = parsedDate(value);
   if (!date) return null;
   const remainingMs = date.getTime() - now;
+  let text;
   if (remainingMs > DURATION_DETAIL_LIMIT_MS) {
-    return `${Math.floor(remainingMs / DAY_MS)}d`;
-  }
-  if (remainingMs > 0 && remainingMs < COUNTDOWN_SECONDS_THRESHOLD_MS) {
+    text = `${Math.floor(remainingMs / DAY_MS)}d`;
+  } else if (remainingMs > 0 && remainingMs < COUNTDOWN_SECONDS_THRESHOLD_MS) {
     const totalSeconds = Math.max(1, Math.floor(remainingMs / 1000));
-    return `${Math.floor(totalSeconds / 60)}m${totalSeconds % 60}s`;
+    text = `${Math.floor(totalSeconds / 60)}m${totalSeconds % 60}s`;
+  } else {
+    const totalMinutes = Math.max(0, Math.floor(remainingMs / MINUTE_MS));
+    const days = Math.floor(totalMinutes / (24 * 60));
+    const hours = Math.floor((totalMinutes % (24 * 60)) / 60);
+    const minutes = totalMinutes % 60;
+    text = `${days > 0 ? `${days}d` : ""}${hours}h${minutes}m`;
   }
-  const totalMinutes = Math.max(0, Math.floor(remainingMs / MINUTE_MS));
-  const days = Math.floor(totalMinutes / (24 * 60));
-  const hours = Math.floor((totalMinutes % (24 * 60)) / 60);
-  const minutes = totalMinutes % 60;
-  return `${days > 0 ? `${days}d` : ""}${hours}h${minutes}m`;
+  return remainingMs > 0 && remainingMs < RESET_CLOCK_BEFORE_MS
+    ? `${text} (${clockTime(date, now)})`
+    : text;
 }
 
 export function resetCreditCountdown(value, now) {
@@ -290,6 +296,12 @@ export function codexWeeklyCapacityInfo(metrics, now) {
 
   const weeklyRemaining = Math.max(0, Math.min(100, weeklyRemainingRaw));
   const fiveHourRemaining = Math.max(0, Math.min(100, fiveHourRemainingRaw));
+  const weeklyUsedRaw = Number(weeklyMetric.used_percent);
+  const weeklyUsed = Number.isFinite(weeklyUsedRaw)
+    ? Math.max(0, Math.min(100, weeklyUsedRaw))
+    : 100 - weeklyRemaining;
+  const weeklyTimeProgress = Math.max(0, Math.min(100,
+    ((weeklyDuration - weeklyTimeLeft) / weeklyDuration) * 100));
   const capacityRatio = weeklyDuration / fiveHourDuration;
   const weeklyCyclesNeeded = (weeklyRemaining / 100) * capacityRatio;
   const futureResets = weeklyTimeLeft > fiveHourTimeLeft
@@ -303,12 +315,13 @@ export function codexWeeklyCapacityInfo(metrics, now) {
   return {
     index,
     weeklyRemaining,
+    weeklyUsed,
+    weeklyTimeProgress,
     fiveHourRemaining,
     capacityRatio,
     weeklyCyclesNeeded,
     fiveHourCapacityAvailable,
     futureResets,
-    weeklyExhausted: weeklyRemaining <= 0,
   };
 }
 
@@ -320,27 +333,19 @@ function codexWeeklyCapacityStatus(info, t) {
       tooltip: "Tokscale did not return valid 5h and weekly limits with reset times.",
     };
   }
-  if (info.weeklyExhausted) {
-    return {
-      label: "Weekly quota exhausted",
-      color: t.blocked,
-      tooltip: "The weekly quota has been exhausted.",
-    };
-  }
-
   const roundedIndex = Number.isFinite(info.index) ? roundPoints(info.index) : Infinity;
   const indexText = Number.isFinite(info.index) ? `${formatFixedNumber(info.index)}×` : "∞×";
-  const label = roundedIndex > 1
-    ? "Over"
-    : roundedIndex > WEEKLY_5H_COMFORTABLE_INDEX ? "Near" : "Fits";
-  const color = roundedIndex > 1
+  const useMore = roundedIndex > CODEX_WEEKLY_USE_MORE_INDEX;
+  const slowDown = roundedIndex < 1;
+  if (!slowDown && !useMore) return null;
+
+  const label = slowDown ? "Slow down" : `Use more · ${indexText}`;
+  const color = slowDown
     ? t.blocked
-    : roundedIndex > WEEKLY_5H_COMFORTABLE_INDEX ? (t.ansi3 ?? t.muted) : (t.ansi2 ?? t.accent);
-  const estimate = roundedIndex > 1
-    ? "Projected 5h capacity may fall short of the remaining weekly quota."
-    : roundedIndex > WEEKLY_5H_COMFORTABLE_INDEX
-      ? "Projected 5h capacity is close to the remaining weekly quota."
-      : "The remaining weekly quota fits within projected 5h capacity.";
+    : (t.ansi4 ?? t.accent);
+  const estimate = slowDown
+    ? "Using all remaining 5h capacity could exhaust the weekly quota before reset; slow down if you want it to last."
+    : "The remaining weekly quota may exceed projected 5h capacity; use more if you want to spend it before reset.";
   const tooltip = [
     `Index ${indexText} · weekly remaining ÷ 5h capacity`,
     `${formatFixedNumber(info.weeklyCyclesNeeded)} cycles needed · ${formatFixedNumber(info.fiveHourCapacityAvailable)} available before reset`,
@@ -405,8 +410,12 @@ export function metricFacts(metric, provider, now, t, weeklyCapacity) {
   const daily = validPercent ? dailyPaceInfo(metric, provider, value, now) : null;
   const trend = validPercent ? trendInfo(metric, provider, value, now, t, daily) : null;
   const isCodexWeekly = provider === "codex" && /weekly|week/i.test(quotaLabel);
+  const weeklyStatusReady = weeklyCapacity
+    ? (weeklyCapacity.weeklyTimeProgress >= CODEX_WEEKLY_MIN_PROGRESS_PERCENT
+      || weeklyCapacity.weeklyUsed >= CODEX_WEEKLY_MIN_USAGE_PERCENT)
+    : value < 100 - CODEX_WEEKLY_MIN_USAGE_PERCENT;
   const hideCodexWeeklyDetails = isCodexWeekly
-    && (!validPercent || value >= CODEX_WEEKLY_CAPACITY_SHOW_BELOW_REMAINING);
+    && (!validPercent || !weeklyStatusReady);
   const hideUsageMessages = validPercent && value > 99;
   const showTrend = !hideCodexWeeklyDetails && !hideUsageMessages && Boolean(trend)
     && roundPoints(trend.headroomDifference) <= 3;
@@ -432,7 +441,7 @@ export function metricFacts(metric, provider, now, t, weeklyCapacity) {
       && resetDate.getTime() - now < highlightBefore),
     daily,
     trend,
-    weeklyStatus: isCodexWeekly && !hideCodexWeeklyDetails
+    weeklyStatus: isCodexWeekly && validPercent && !remainingIsZero(value)
       ? codexWeeklyCapacityStatus(weeklyCapacity, t)
       : null,
     showPace,

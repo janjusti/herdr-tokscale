@@ -51,28 +51,135 @@ function toolbarButton({ id, label, icon, tooltip, t, compact, loading = false, 
     .child(compact ? icon : label);
 }
 
-function updateActionButton({ updateState, t, compact, onCheckUpdate, onInstallUpdate }) {
-  const available = updateState?.status === "available" && !updateState.snoozed;
+function updateSettingsButton({ updateState, t, compact, onOpenSettings }) {
   const busy = updateState?.status === "checking" || updateState?.status === "installing";
   const error = updateState?.error;
-  const version = updateState?.availableVersion;
+  const failedAction = updateState?.errorKind === "install" ? "Update failed" : "Update check failed";
+  const available = updateState?.status === "available" && !updateState.snoozed;
   return toolbarButton({
-    id: compact ? "tokscale-update-compact" : "tokscale-update",
-    label: available ? "Update" : error ? "Update check failed" : "Check updates",
-    icon: busy ? "…" : available ? "↑" : error ? "!" : "↻",
-    tooltip: available
-      ? `Tokscale for Herdr ${version ?? "update available"}. Click to install the files.`
+    id: compact ? "tokscale-settings-compact" : "tokscale-settings",
+    label: error ? failedAction : available ? "Update available" : "Settings",
+    icon: error ? "!" : available ? "↑" : busy ? "…" : "⚙",
+    tooltip: error
+      ? `${failedAction}: ${error}. Open settings to retry.`
+      : available
+        ? `Version ${updateState.availableVersion} is available. Open settings to manage updates.`
       : busy
-        ? "Checking Tokscale for Herdr updates…"
-        : error
-          ? `Update check failed: ${error}. Click to retry.`
-          : "Check for Tokscale for Herdr updates",
+        ? "Tokscale update settings · Check in progress"
+        : "Tokscale update settings",
     t,
     compact,
-    loading: busy,
-    color: available ? t.accent : error ? t.blocked : undefined,
-    onClick: available ? onInstallUpdate : onCheckUpdate,
+    color: error ? t.blocked : undefined,
+    onClick: onOpenSettings,
   });
+}
+
+function updateModeChoice({ id, label, description, selected, t, onClick }) {
+  return h_flex().id(id).items_center().gap(8).p(8).rounded(5)
+    .bg(selected ? t.selected : t.raised)
+    .border(1).border_color(selected ? t.accent : t.border)
+    .hover((style) => style.bg(t.hover))
+    .on_click((_event, cx) => onClick(cx))
+    .children([
+      div().w(16).flex_none().text_size(12)
+        .text_color(selected ? t.accent : t.muted).child(selected ? "●" : "○"),
+      v_flex().flex_1().gap(2).children([
+        div().text_size(10).font_semibold().text_color(t.foreground).child(label),
+        div().text_size(9).text_color(t.muted).child(description),
+      ]),
+    ]);
+}
+
+export function updateSettingsPanel({
+  t, updateState, updateMode, onSelectMode, onCheckUpdate, onInstallUpdate, onDeferUpdate, onClose,
+}) {
+  const busy = updateState?.status === "checking" || updateState?.status === "installing";
+  const available = updateState?.status === "available" && !updateState.snoozed;
+  const error = updateState?.error;
+  const errorLabel = updateState?.errorKind === "install" ? "Update failed" : "Update check failed";
+  const status = error
+    ? `${errorLabel}: ${error}`
+    : updateState?.status === "checking"
+      ? "Checking for updates…"
+      : updateState?.status === "installing"
+        ? "Installing update…"
+        : updateState?.snoozed
+          ? `Version ${updateState.availableVersion} deferred for seven days.`
+        : available
+          ? `Version ${updateState.availableVersion} is available.`
+          : updateState?.status === "current"
+            ? `Up to date${updateState.latestVersion ? ` · ${updateState.latestVersion}` : ""}`
+            : "Update status has not been checked yet.";
+
+  return v_flex().id("tokscale-settings-root").w(340).gap(10).p(14).bg(t.surface).children([
+    h_flex().items_center().justify_between().children([
+      div().text_size(14).font_semibold().text_color(t.foreground).child("Tokscale settings"),
+      toolbarButton({
+        id: "tokscale-settings-close",
+        label: "Close",
+        icon: "×",
+        tooltip: "Close settings",
+        t,
+        compact: false,
+        onClick: onClose,
+      }),
+    ]),
+    div().text_size(10).text_color(t.muted).child("Updates from janjusti/herdr-tokscale"),
+    updateModeChoice({
+      id: "tokscale-update-mode-manual",
+      label: "Ask before installing",
+      description: "Show an update notice and wait for your confirmation.",
+      selected: updateMode === "manual",
+      t,
+      onClick: (cx) => onSelectMode("manual", cx),
+    }),
+    updateModeChoice({
+      id: "tokscale-update-mode-automatic",
+      label: "Install automatically",
+      description: "Install newer versions as soon as a check finds them.",
+      selected: updateMode === "automatic",
+      t,
+      onClick: (cx) => onSelectMode("automatic", cx),
+    }),
+    div().id("tokscale-update-status").p(8).rounded(5).bg(t.raised)
+      .text_size(10).text_color(error ? t.blocked : t.muted).child(status),
+    h_flex().items_center().gap(5).children([
+      toolbarButton({
+        id: "tokscale-settings-check-now",
+        label: updateState?.errorKind === "check" ? "Retry" : "Check now",
+        icon: busy ? "…" : updateState?.errorKind === "check" ? "!" : "↻",
+        tooltip: error
+          ? `${errorLabel}: ${error}. Click to check again.`
+          : "Check for updates now",
+        t,
+        compact: false,
+        loading: busy,
+        color: error ? t.blocked : undefined,
+        onClick: onCheckUpdate,
+      }),
+      available ? toolbarButton({
+        id: "tokscale-settings-install",
+        label: updateState?.errorKind === "install" ? "Retry update" : "Update",
+        icon: "↑",
+        tooltip: "Replace the managed files with the published version",
+        t,
+        compact: false,
+        color: t.accent,
+        onClick: onInstallUpdate,
+      }) : null,
+      available ? toolbarButton({
+        id: "tokscale-settings-later",
+        label: "Later",
+        icon: "×",
+        tooltip: "Remind me in seven days",
+        t,
+        compact: false,
+        onClick: onDeferUpdate,
+      }) : null,
+    ].filter(Boolean)),
+    div().text_size(9).text_color(t.dim)
+      .child("Updates replace the managed mod files with the repository versions; local edits to those files are overwritten."),
+  ]);
 }
 
 function updateNotice({ updateState, t, compact, onInstallUpdate, onDeferUpdate }) {
@@ -82,11 +189,11 @@ function updateNotice({ updateState, t, compact, onInstallUpdate, onDeferUpdate 
     .rounded(5).bg(t.raised)
     .children([
       div().flex_1().min_w(0).truncate().text_size(9).text_color(t.foreground)
-        .tooltip("This replaces files in mods/tokscale with the published version.")
+        .tooltip("This replaces the managed Tokscale mod files with the published version.")
         .child(`Tokscale for Herdr update ${version ?? "available"}`),
       toolbarButton({
         id: "tokscale-update-install",
-        label: "Update",
+        label: updateState?.errorKind === "install" ? "Retry" : "Update",
         icon: "↑",
         tooltip: "Install this update from the published repository",
         t,
@@ -407,7 +514,7 @@ function verticalUnavailableRow(output, index, t, statusMark) {
 
 export function verticalPanel({
   t, now, outputs, loading, error, activeMode, updatedAt, width, canToggleMode, providerStatuses,
-  updateState, onRefresh, onCheckUpdate, onInstallUpdate, onToggleMode, onSize,
+  updateState, onRefresh, onOpenSettings, onToggleMode, onSize,
 }) {
   const compactActions = width < 360;
   const statusTooltip = error
@@ -445,7 +552,7 @@ export function verticalPanel({
               div().text_size(11).font_semibold().text_color(t.foreground).child("AI Quotas"),
             ].filter(Boolean)),
           h_flex().items_center().gap(4).children([
-            updateActionButton({ updateState, t, compact: compactActions, onCheckUpdate, onInstallUpdate }),
+            updateSettingsButton({ updateState, t, compact: compactActions, onOpenSettings }),
             toolbarButton({
               id: "refresh-tokscale-vertical-compact",
               label: "Refresh",
@@ -466,7 +573,7 @@ export function verticalPanel({
 
 export function compactPanel({
   t, now, outputs, loading, error, activeMode, updatedAt, showFullProviderName, providerStatuses,
-  updateState, onRefresh, onCheckUpdate, onInstallUpdate,
+  updateState, onRefresh, onOpenSettings,
 }) {
   const hasData = outputs.length > 0;
   const statusTooltip = activeMode
@@ -494,14 +601,14 @@ export function compactPanel({
           activeMode ? div().text_size(7).text_color(t.accent).child("●") : null,
           div().text_size(12).child("↻"),
         ].filter(Boolean)),
-      updateActionButton({ updateState, t, compact: true, onCheckUpdate, onInstallUpdate }),
+      updateSettingsButton({ updateState, t, compact: true, onOpenSettings }),
       compactContent,
     ]);
 }
 
 export function fullPanel({
   t, now, outputs, loading, error, activeMode, updatedAt, width, canToggleMode, providerStatuses,
-  updateState, onRefresh, onCheckUpdate, onInstallUpdate, onDeferUpdate,
+  updateState, onRefresh, onOpenSettings, onInstallUpdate, onDeferUpdate,
   onToggleMode, onSize, onCardMeasure, resetCreditLayouts, onResetCreditMeasure,
 }) {
   const hasData = outputs.length > 0;
@@ -562,12 +669,11 @@ export function fullPanel({
           statusView,
         ]),
       h_flex().items_center().gap(4).children([
-        updateActionButton({
+        updateSettingsButton({
           updateState,
           t,
           compact: compactHeader,
-          onCheckUpdate,
-          onInstallUpdate,
+          onOpenSettings,
         }),
         toolbarButton({
           id: "refresh-tokscale",

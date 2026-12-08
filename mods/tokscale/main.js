@@ -1,5 +1,17 @@
 import { View } from "gpui-kit";
-import { agents, checking, exec, layout, run, settings, theme, window } from "herdr";
+import {
+  agents,
+  checking,
+  closeOverlay,
+  exec,
+  layout,
+  openOverlay,
+  props,
+  run,
+  settings,
+  theme,
+  window,
+} from "herdr";
 import {
   COUNTDOWN_SECONDS_THRESHOLD_MS,
   resetCountdownDeadlines,
@@ -11,16 +23,22 @@ import {
   estimatedFullHeight,
   estimatedVerticalHeight,
   fullPanel,
+  updateSettingsPanel,
   verticalPanel,
 } from "./rows.js";
 import { pollProviderStatus } from "./status.js";
 import {
   checkTokscaleUpdate,
+  beginTokscaleUpdateCheck,
   deferTokscaleUpdate,
+  failTokscaleUpdate,
   installTokscaleUpdate,
   readTokscaleUpdateState,
+  readTokscaleUpdateMode,
+  setTokscaleUpdateMode,
   shouldCheckTokscaleUpdate,
 } from "./update.js";
+import { readTokscaleSettings, updateTokscaleSettings } from "./settings.js";
 
 const TICK_MS = 60 * 1000;
 const ACTIVE_REFRESH_MS = 60 * 1000;
@@ -46,12 +64,17 @@ function findModNode(node, modName) {
   return null;
 }
 
+function installedTokscaleModName(tree) {
+  return findModNode(tree, "custom-tokscale") ? "custom-tokscale" : "tokscale";
+}
+
 function sidebarWidth(tree) {
   return findLayoutNode(tree, "sidebar")?.size?.px ?? Infinity;
 }
 
 export default class Tokscale extends View {
   init(_props, cx) {
+    this.settingsOverlay = props()?.tokscaleSettings === true;
     this.outputs = [];
     this.size = null;
     this.updatedAt = null;
@@ -65,15 +88,13 @@ export default class Tokscale extends View {
     this.fullCardHeights = {};
     this.providerStatuses = {};
     this.updateState = readTokscaleUpdateState();
+    const savedSettings = readTokscaleSettings();
+    this.updateMode = savedSettings.updates.mode;
     this.checkingUpdate = false;
     this.installingUpdate = false;
-    this.panelMode = "full";
+    this.panelMode = savedSettings.panel.mode;
     this.renderedMode = null;
-    if (checking()) return;
-    const savedPanelMode = localStorage.getItem("tokscale.panel-mode");
-    if (savedPanelMode === "full" || savedPanelMode === "reduced") {
-      this.panelMode = savedPanelMode;
-    }
+    if (checking() || this.settingsOverlay) return;
 
     this.refresh(cx);
     this.updateRefreshMode(cx);
@@ -90,20 +111,25 @@ export default class Tokscale extends View {
     if (this.checkingUpdate || this.installingUpdate) return;
     if (!force && !window()?.visible) return;
     if (!force && !shouldCheckTokscaleUpdate()) return;
-    this.checkingUpdate = true;
-    if (this.updateState?.status !== "available") {
-      this.updateState = { ...this.updateState, status: "checking", error: null };
+    if (!beginTokscaleUpdateCheck()) {
+      this.updateState = readTokscaleUpdateState();
+      cx.notify();
+      return;
     }
+    this.updateState = readTokscaleUpdateState();
+    this.checkingUpdate = true;
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        this.updateState = await checkTokscaleUpdate(cx, { force });
+        this.updateState = await checkTokscaleUpdate(cx, { force, claimed: true });
+        if (readTokscaleUpdateMode() === "automatic"
+            && this.updateState.status === "available"
+            && !this.updateState.snoozed
+            && !this.updateState.error) {
+          this.installUpdate(cx, true);
+        }
       } catch (error) {
-        this.updateState = {
-          ...this.updateState,
-          status: "error",
-          error: String(error?.message ?? error).slice(0, 180),
-        };
+        this.updateState = failTokscaleUpdate("check", error);
       } finally {
         this.checkingUpdate = false;
         cx.notify();
@@ -111,20 +137,22 @@ export default class Tokscale extends View {
     });
   }
 
-  installUpdate(cx) {
+  installUpdate(cx, automatic = false) {
+    this.updateState = readTokscaleUpdateState();
     if (this.installingUpdate || this.updateState?.status !== "available") return;
     this.installingUpdate = true;
     this.updateState = { ...this.updateState, status: "installing", error: null };
     cx.notify();
     cx.spawn(async (cx) => {
+      if (automatic && readTokscaleUpdateMode() !== "automatic") {
+        this.installingUpdate = false;
+        cx.notify();
+        return;
+      }
       try {
         this.updateState = await installTokscaleUpdate(cx);
       } catch (error) {
-        this.updateState = {
-          ...readTokscaleUpdateState(),
-          status: "error",
-          error: String(error?.message ?? error).slice(0, 180),
-        };
+        this.updateState = failTokscaleUpdate("install", error);
       } finally {
         this.installingUpdate = false;
         cx.notify();
@@ -135,6 +163,29 @@ export default class Tokscale extends View {
   deferUpdate(cx) {
     this.updateState = deferTokscaleUpdate();
     cx?.notify();
+  }
+
+  setUpdateMode(mode, cx) {
+    const changed = mode !== readTokscaleUpdateMode();
+    this.updateMode = setTokscaleUpdateMode(mode);
+    this.updateState = readTokscaleUpdateState();
+    cx.notify();
+    if (mode !== "automatic" || !changed) return;
+    if (this.updateState.status === "available" && this.updateState.snoozed) return;
+    if (this.updateState.status === "available" && !this.updateState.error) {
+      this.installUpdate(cx, true);
+    } else if (this.updateState.status !== "checking" && this.updateState.status !== "installing") {
+      this.checkUpdate(cx, true);
+    }
+  }
+
+  openSettings() {
+    openOverlay({
+      mod: installedTokscaleModName(layout()),
+      kind: "dialog",
+      width: 370,
+      props: { tokscaleSettings: true },
+    });
   }
 
   refreshProviderStatuses(cx) {
@@ -202,7 +253,8 @@ export default class Tokscale extends View {
   }
 
   resizePanelForMode(mode) {
-    const node = findModNode(layout(), "tokscale");
+    const tree = layout();
+    const node = findModNode(tree, installedTokscaleModName(tree));
     if (!node?.id) return;
     const desiredHeight = mode === "full"
       ? estimatedFullHeight(this.outputs, this.error, this.fullCardHeights) + FULL_PANEL_SIZE_BUFFER
@@ -214,7 +266,7 @@ export default class Tokscale extends View {
 
   togglePanelMode(cx, isReduced) {
     this.panelMode = isReduced ? "full" : "reduced";
-    localStorage.setItem("tokscale.panel-mode", this.panelMode);
+    updateTokscaleSettings({ panel: { mode: this.panelMode } });
     this.resizePanelForMode(this.panelMode);
     cx.notify();
   }
@@ -277,10 +329,29 @@ export default class Tokscale extends View {
     cx.notify();
   }
 
-  render() {
+  render(cx) {
     const t = theme();
+    if (this.settingsOverlay) {
+      return updateSettingsPanel({
+        t,
+        updateState: readTokscaleUpdateState(),
+        updateMode: readTokscaleUpdateMode(),
+        onSelectMode: (mode, cx) => this.setUpdateMode(mode, cx),
+        onCheckUpdate: (cx) => this.checkUpdate(cx, true),
+        onInstallUpdate: (cx) => this.installUpdate(cx),
+        onDeferUpdate: (cx) => this.deferUpdate(cx),
+        onClose: () => {
+          const overlay = props()?.overlay;
+          if (overlay) closeOverlay(overlay);
+        },
+      });
+    }
     const now = Date.now();
     const outputs = this.outputs ?? [];
+    const savedSettings = readTokscaleSettings();
+    this.updateState = readTokscaleUpdateState();
+    this.updateMode = savedSettings.updates.mode;
+    this.panelMode = savedSettings.panel.mode;
     const tree = layout();
     const sidebar = sidebarWidth(tree);
     const compact = sidebar < 160;
@@ -298,9 +369,10 @@ export default class Tokscale extends View {
       updatedAt: this.updatedAt,
       providerStatuses: this.providerStatuses,
       updateState: this.updateState,
-      canToggleMode: outputs.length > 0 && Boolean(findModNode(tree, "tokscale")?.id),
+      updateMode: this.updateMode,
+      canToggleMode: outputs.length > 0 && Boolean(findModNode(tree, installedTokscaleModName(tree))?.id),
       onRefresh: (cx) => this.refresh(cx),
-      onCheckUpdate: (cx) => this.checkUpdate(cx, true),
+      onOpenSettings: (_cx) => this.openSettings(),
       onInstallUpdate: (cx) => this.installUpdate(cx),
       onDeferUpdate: (cx) => this.deferUpdate(cx),
       onToggleMode: (cx) => this.togglePanelMode(cx, verticalCompact),

@@ -1,4 +1,5 @@
-import { appHome, readTextFile, writeTextFile } from "herdr";
+import { appHome, layout, readTextFile, setShared, shared, writeTextFile } from "herdr";
+import { readTokscaleSettings, updateTokscaleSettings } from "./settings.js";
 
 const OWNER = "janjusti";
 const REPOSITORY = "herdr-tokscale";
@@ -11,12 +12,25 @@ const REQUEST_TIMEOUT_MS = 12 * 1000;
 const CHECKING_STALE_MS = 30 * 1000;
 
 // Keep this list in sync with publication/tokscale/package.json.
-const MOD_FILES = ["main.js", "quota.js", "rows.js", "status.js", "mod.json", "update.js", "version.json"];
+const MOD_FILES = ["main.js", "quota.js", "rows.js", "settings.js", "status.js", "update.js", "version.json", "mod.json"];
+
+function containsMod(node, name) {
+  if (node?.type === "block" && node?.content?.mod === name) return true;
+  return (node?.children ?? []).some((child) => containsMod(child, name));
+}
+
+function localModName() {
+  return containsMod(layout(), "custom-tokscale") ? "custom-tokscale" : "tokscale";
+}
 
 function readState() {
+  const value = shared(STATE_KEY);
+  if (value && typeof value === "object") return value;
   try {
-    const value = JSON.parse(localStorage.getItem(STATE_KEY) ?? "null");
-    return value && typeof value === "object" ? value : {};
+    const legacy = JSON.parse(localStorage.getItem(STATE_KEY) ?? "null");
+    if (!legacy || typeof legacy !== "object") return {};
+    setShared(STATE_KEY, legacy);
+    return legacy;
   } catch {
     return {};
   }
@@ -29,6 +43,7 @@ function saveState(patch) {
   } catch {
     // The update check still works for this session if storage is unavailable.
   }
+  setShared(STATE_KEY, next);
   return next;
 }
 
@@ -46,6 +61,49 @@ function stateForView(state = readState(), now = Date.now()) {
 
 export function readTokscaleUpdateState() {
   return stateForView();
+}
+
+export function readTokscaleUpdateMode() {
+  return readTokscaleSettings().updates.mode;
+}
+
+export function setTokscaleUpdateMode(mode) {
+  if (mode !== "manual" && mode !== "automatic") {
+    throw new Error("Unknown Tokscale update mode.");
+  }
+  updateTokscaleSettings({ updates: { mode } });
+  return mode;
+}
+
+export function beginTokscaleUpdateCheck() {
+  const state = readState();
+  const now = Date.now();
+  const checking = state.status === "checking"
+    && now - (state.checkedAt ?? 0) < CHECKING_STALE_MS;
+  const installing = state.status === "installing"
+    && now - (state.installStartedAt ?? 0) < CHECKING_STALE_MS;
+  if (checking || installing) return false;
+  saveState({
+    status: "checking",
+    checkedAt: now,
+    error: null,
+    errorKind: null,
+    retryAt: 0,
+  });
+  return true;
+}
+
+export function failTokscaleUpdate(stage, error) {
+  const now = Date.now();
+  const previous = readState();
+  return stateForView(saveState({
+    status: stage === "install" && previous.availableSha ? "available" : "error",
+    checkedAt: now,
+    retryAt: now + RETRY_INTERVAL_MS,
+    errorKind: stage,
+    error: String(error?.message ?? error).slice(0, 180),
+    installStartedAt: 0,
+  }));
 }
 
 async function fetchResponse(url, cx, headers = {}) {
@@ -91,8 +149,8 @@ async function readRemoteFiles(sha, cx) {
   return Object.fromEntries(entries);
 }
 
-async function readLocalFiles() {
-  const root = `${appHome()}/mods/tokscale`;
+async function readLocalFiles(modName = localModName()) {
+  const root = `${appHome()}/mods/${modName}`;
   const entries = await Promise.all(MOD_FILES.map(async (name) => [
     name,
     await readTextFile(`${root}/${name}`),
@@ -122,8 +180,8 @@ function compareVersions(left, right) {
   return 0;
 }
 
-async function readLocalVersion() {
-  const path = `${appHome()}/mods/tokscale/version.json`;
+async function readLocalVersion(modName = localModName()) {
+  const path = `${appHome()}/mods/${modName}/version.json`;
   const text = await readTextFile(path);
   return text === null ? "0.0.0" : parseVersion(text, "Local mod");
 }
@@ -150,16 +208,25 @@ export function shouldCheckTokscaleUpdate() {
   return !canSkipCheck(readState(), Date.now(), false);
 }
 
-export async function checkTokscaleUpdate(cx, { force = false } = {}) {
+export async function checkTokscaleUpdate(cx, { force = false, claimed = false } = {}) {
   const previous = readState();
   const now = Date.now();
-  if (canSkipCheck(previous, now, force)) return stateForView(previous, now);
+  const modName = localModName();
+  if (!claimed && canSkipCheck(previous, now, force)) return stateForView(previous, now);
 
-  saveState({ status: "checking", checkedAt: now, error: null, retryAt: 0 });
+  if (!claimed) {
+    saveState({
+      status: "checking",
+      checkedAt: now,
+      error: null,
+      errorKind: null,
+      retryAt: 0,
+    });
+  }
   try {
     const latestSha = await latestCommit(cx);
     const [localVersion, latestVersion] = await Promise.all([
-      readLocalVersion(),
+      readLocalVersion(modName),
       latestSha === previous.latestSha && previous.latestVersion
         ? Promise.resolve(previous.latestVersion)
         : readRemoteVersion(latestSha, cx),
@@ -177,6 +244,7 @@ export async function checkTokscaleUpdate(cx, { force = false } = {}) {
         snoozedVersion: null,
         snoozedUntil: 0,
         error: null,
+        errorKind: null,
       }));
     }
 
@@ -192,6 +260,7 @@ export async function checkTokscaleUpdate(cx, { force = false } = {}) {
       snoozedVersion: sameDeferredUpdate ? previous.snoozedVersion : null,
       snoozedUntil: sameDeferredUpdate ? previous.snoozedUntil : 0,
       error: null,
+      errorKind: null,
     }));
   } catch (error) {
     const message = String(error?.message ?? error).slice(0, 180);
@@ -199,6 +268,7 @@ export async function checkTokscaleUpdate(cx, { force = false } = {}) {
       status: previous.availableSha ? "available" : "error",
       checkedAt: now,
       retryAt: now + RETRY_INTERVAL_MS,
+      errorKind: "check",
       error: message,
     }));
   }
@@ -216,19 +286,75 @@ export function deferTokscaleUpdate() {
 
 export async function installTokscaleUpdate(cx) {
   const previous = readState();
-  const sha = previous.availableSha;
-  if (!/^[0-9a-f]{40}$/i.test(sha ?? "")) throw new Error("There is no verified update to install.");
-
-  const [localFiles, remoteFiles] = await Promise.all([
-    readLocalFiles(),
-    readRemoteFiles(sha, cx),
-  ]);
-  const version = parseVersion(remoteFiles["version.json"], "Published mod");
-  if (version !== previous.availableVersion) {
-    throw new Error("The published mod version changed after the update check. Check again before installing.");
+  const now = Date.now();
+  const modName = localModName();
+  if (previous.status === "installing"
+      && now - (previous.installStartedAt ?? 0) < CHECKING_STALE_MS) {
+    return stateForView(previous, now);
   }
-  const changedFiles = MOD_FILES.filter((name) => localFiles[name] !== remoteFiles[name]);
-  if (!changedFiles.length) {
+  const currentView = stateForView(previous, now);
+  if (previous.status !== "available" || currentView.snoozed) return currentView;
+  const sha = previous.availableSha;
+  if (!/^[0-9a-f]{40}$/i.test(sha ?? "")) {
+    const error = new Error("There is no verified update to install.");
+    failTokscaleUpdate("install", error);
+    throw error;
+  }
+
+  saveState({ status: "installing", installStartedAt: now, error: null, errorKind: null });
+  try {
+    const [localFiles, remoteFiles] = await Promise.all([
+      readLocalFiles(modName),
+      readRemoteFiles(sha, cx),
+    ]);
+    const version = parseVersion(remoteFiles["version.json"], "Published mod");
+    if (version !== previous.availableVersion) {
+      throw new Error("The published mod version changed after the update check. Check again before installing.");
+    }
+    const changedFiles = MOD_FILES.filter((name) => localFiles[name] !== remoteFiles[name]);
+    if (!changedFiles.length) {
+      return stateForView(saveState({
+        status: "current",
+        checkedAt: Date.now(),
+        localVersion: version,
+        latestVersion: version,
+        installedSha: sha,
+        latestSha: sha,
+        availableSha: null,
+        availableVersion: null,
+        snoozedVersion: null,
+        snoozedUntil: 0,
+        retryAt: 0,
+        installStartedAt: 0,
+        error: null,
+        errorKind: null,
+      }));
+    }
+
+    const root = `${appHome()}/mods/${modName}`;
+    const results = await Promise.allSettled(changedFiles.map((name) =>
+      writeTextFile(`${root}/${name}`, remoteFiles[name], localFiles[name])));
+    const successfulFiles = changedFiles.filter((_, index) => results[index].status === "fulfilled");
+    const failed = results.find((result) => result.status === "rejected");
+    if (failed) {
+      const rollback = await Promise.allSettled(successfulFiles.map((name) =>
+        writeTextFile(`${root}/${name}`, localFiles[name], remoteFiles[name])));
+      const rollbackFailed = rollback.some((result) => result.status === "rejected");
+      const message = String(failed.reason?.message ?? failed.reason).slice(0, 140);
+      const error = rollbackFailed
+        ? `Update was interrupted and could not fully roll back: ${message}`
+        : `Update could not be applied; local files were restored: ${message}`;
+      saveState({
+        status: "available",
+        checkedAt: Date.now(),
+        retryAt: Date.now() + RETRY_INTERVAL_MS,
+        installStartedAt: 0,
+        errorKind: "install",
+        error,
+      });
+      throw new Error(error);
+    }
+
     return stateForView(saveState({
       status: "current",
       checkedAt: Date.now(),
@@ -243,40 +369,13 @@ export async function installTokscaleUpdate(cx) {
       retryAt: 0,
       installStartedAt: 0,
       error: null,
+      errorKind: null,
     }));
+  } catch (error) {
+    const current = readState();
+    if (current.errorKind !== "install" || !current.error) {
+      failTokscaleUpdate("install", error);
+    }
+    throw error;
   }
-
-  saveState({ status: "installing", installStartedAt: Date.now(), error: null });
-  const root = `${appHome()}/mods/tokscale`;
-  const results = await Promise.allSettled(changedFiles.map((name) =>
-    writeTextFile(`${root}/${name}`, remoteFiles[name], localFiles[name])));
-  const successfulFiles = changedFiles.filter((_, index) => results[index].status === "fulfilled");
-  const failed = results.find((result) => result.status === "rejected");
-  if (failed) {
-    const rollback = await Promise.allSettled(successfulFiles.map((name) =>
-      writeTextFile(`${root}/${name}`, localFiles[name], remoteFiles[name])));
-    const rollbackFailed = rollback.some((result) => result.status === "rejected");
-    const message = String(failed.reason?.message ?? failed.reason).slice(0, 140);
-    const error = rollbackFailed
-      ? `Update was interrupted and could not fully roll back: ${message}`
-      : `Update could not be applied; local files were restored: ${message}`;
-    saveState({ status: "error", checkedAt: Date.now(), retryAt: Date.now() + RETRY_INTERVAL_MS, error });
-    throw new Error(error);
-  }
-
-  return stateForView(saveState({
-    status: "current",
-    checkedAt: Date.now(),
-    localVersion: version,
-    latestVersion: version,
-    installedSha: sha,
-    latestSha: sha,
-    availableSha: null,
-    availableVersion: null,
-    snoozedVersion: null,
-    snoozedUntil: 0,
-    retryAt: 0,
-    installStartedAt: 0,
-    error: null,
-  }));
 }

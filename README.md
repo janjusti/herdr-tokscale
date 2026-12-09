@@ -1,16 +1,16 @@
 # Tokscale for Herdr
 
-A panel for viewing the Cursor and Codex quotas reported by Tokscale in Herdr.
+A Herdr panel for viewing the Cursor, Codex, Antigravity, and other provider quotas returned by Tokscale.
 
 ![Tokscale for Herdr](preview.png)
 
 ## Requirements
 
 - Herdr with mod support.
-- The `tokscale` CLI installed and available in Herdr's environment, with provider sessions configured.
-- `tokscale usage --json` returning a JSON list. Run this command in a terminal to check the installation; its output may contain account details.
+- The `tokscale` CLI installed and available in Herdr's environment, with provider sessions configured. `tokscale usage --json` must return a JSON list.
+- For Antigravity quotas, keep the Antigravity-enabled editor open and run `tokscale antigravity sync`; then refresh the panel. See Tokscale's [Antigravity setup](https://github.com/junhoyeo/tokscale#antigravity).
 
-Follow Tokscale's [official installation instructions](https://github.com/junhoyeo/tokscale#installation) and [quota setup guide](https://github.com/junhoyeo/tokscale#subscription-usage). CLI version 4.23.1 provides `usage --json`. For Cursor, sign in to the desktop app or configure a session with `tokscale cursor login`. For Codex, sign in with the Codex CLI or follow Tokscale's instructions to import the account.
+Follow Tokscale's [official installation instructions](https://github.com/junhoyeo/tokscale#installation) and [quota setup guide](https://github.com/junhoyeo/tokscale#subscription-usage). For Cursor, sign in to the desktop app or configure a session with `tokscale cursor login`. For Codex, sign in with the Codex CLI or follow Tokscale's instructions to import the account.
 
 ## Install in Herdr
 
@@ -28,7 +28,9 @@ In a personal copy of the default layout, add this block to `sidebar-lists.child
 }
 ```
 
-The refresh button fetches quotas immediately. When data is available and the sidebar is expanded, double-click the title to switch between full and compact modes; the panel adjusts its height. When the sidebar is narrower than 160 px, the panel uses its narrow layout.
+The refresh button fetches quotas immediately. Each provider card can be collapsed manually: click anywhere on a collapsed card to expand it, or double-click the header of an expanded card to collapse it. The provider and quota summary stay visible while collapsed; plan details appear when expanded. When the sidebar is expanded, double-click the **AI Quotas** title to switch between full and compact modes. A sidebar narrower than 160 px uses the narrow layout.
+
+Open the settings button to choose **All providers** or **Only providers with an open agent**. The latter shows quota providers that match an agent currently open in Herdr. The same settings panel offers update preferences and **Check now**.
 
 If the terminal can find `tokscale` but Herdr cannot, make sure the executable is available in the environment used to start the app.
 
@@ -38,7 +40,7 @@ The panel checks the published version in `janjusti/herdr-tokscale` on GitHub at
 
 ## Privacy
 
-The mod runs `tokscale usage --json` locally. Tokscale may read locally configured provider credentials and query provider APIs to retrieve quotas; the panel may display an account name or email, plan, and quota values. While the Herdr window is visible, the panel also fetches public status feeds for Codex CLI (`status.openai.com/feed.rss`) and Grok Build and Cursor CLI (`status.x.ai/feed.xml`), normally every five minutes, to show active incidents. Update checks contact GitHub at most once every 24 hours; installing an update downloads the published mod files from GitHub and replaces the matching files under `mods/tokscale`. Status-feed and update requests do not include Tokscale usage output or account details.
+The mod runs `tokscale usage --json` locally. Tokscale may read locally configured provider credentials and query provider APIs to retrieve quotas; the panel may display an account name or email, plan, and quota values. Antigravity data is synced by Tokscale into its local cache; this mod does not run the sync command. While the Herdr window is visible, the panel also fetches public status feeds for Codex CLI (`status.openai.com/feed.rss`) and Grok Build and Cursor CLI (`status.x.ai/feed.xml`), normally every five minutes, to show active incidents. Update checks contact GitHub at most once every 24 hours; installing an update downloads the published mod files from GitHub and replaces the matching files under `mods/tokscale`. Status-feed and update requests do not include Tokscale usage output or account details.
 
 Panel preferences and update mode are stored in a structured Tokscale settings value in Herdr shared state; update-check status is stored separately there. Installing an update replaces the managed files; it does not merge or preserve local edits to those files.
 

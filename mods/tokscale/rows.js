@@ -1,5 +1,5 @@
 import { div } from "gpui-kit";
-import { h_flex, v_flex } from "gpui-base";
+import { h_flex, Scrollbar, v_flex } from "gpui-base";
 import {
   accountName,
   codexWeeklyCapacityInfo,
@@ -21,6 +21,10 @@ const COLLAPSED_CARD_HORIZONTAL_INSET = 34;
 const COLLAPSED_TOGGLE_WIDTH = 20;
 const COLLAPSED_STATUS_WIDTH = 14;
 const COLLAPSED_STATUS_GAP = 3;
+const PROVIDER_CARD_GAP = 6;
+const PROVIDER_GRIP_INSET = 18;
+const PROVIDER_SLIDE = { duration: 160, easing: "ease-out" };
+const QUOTA_POLLING_TOOLTIP = "Tokscale checks quotas more often while an agent is working.";
 
 function providerTitle(provider) {
   const knownTitles = {
@@ -590,9 +594,26 @@ function estimateCollapsedProviderSummaryWidth(output, provider, t, now) {
     + (itemWidths.length ? 8 : 0);
 }
 
+function providerGrip(cardKey, title, t, dragging, onStartDrag) {
+  const label = `Drag to reorder ${title}`;
+  return h_flex().id(`provider-grip-${cardKey}`).absolute().left(7).top(9).w(16).h(20)
+    .items_center().justify_center().gap(2).rounded(4)
+    .when(dragging, (el) => el.bg(t.selected).cursor_grabbing())
+    .when(!dragging, (el) => el.cursor_grab().hover((style) => style.bg(t.hover)).tooltip(label))
+    .accessibility_label(label)
+    .on_mouse_down("left", (event, cx) => {
+      cx.stop_propagation();
+      onStartDrag(event, cx);
+    })
+    .on_click((_event, cx) => cx.stop_propagation())
+    .children(Array.from({ length: 2 }, () => v_flex().gap(2).children(
+      Array.from({ length: 3 }, () => div().w(2).h(2).rounded(1).bg(dragging ? t.accent : t.muted)),
+    )));
+}
+
 function providerCard(
   output, index, t, now, resetCreditState, onResetCreditMeasure, onCardMeasure, status,
-  cardKey, collapsed, summaryBelow, onToggleProviderCard, onSummaryMeasure,
+  cardKey, collapsed, summaryBelow, onToggleProviderCard, onSummaryMeasure, dragging, onStartDrag,
 ) {
   const provider = providerKey(output);
   const title = providerTitle(provider) || "AI provider";
@@ -633,11 +654,13 @@ function providerCard(
     ? summaryBelow
       ? v_flex().id(`provider-collapsed-header-${cardKey}`).w_full().gap(6).children([
         h_flex().id(`provider-collapsed-title-row-${cardKey}`).w_full()
+          .when(onStartDrag, (el) => el.pl(PROVIDER_GRIP_INSET))
           .items_center().justify_between().gap(6).children([collapsedIdentity, cardActions]),
         h_flex().id(`provider-collapsed-summary-row-${cardKey}`).w_full()
           .items_start().children([collapsedSummary]),
       ])
       : h_flex().id(`provider-collapsed-header-${cardKey}`).w_full()
+        .when(onStartDrag, (el) => el.pl(PROVIDER_GRIP_INSET))
         .items_start().gap(COLLAPSED_ACTION_GAP).children([
           h_flex().id(`provider-collapsed-content-${cardKey}`).flex_1().min_w(0)
             .items_baseline().gap(COLLAPSED_CONTENT_GAP)
@@ -645,6 +668,7 @@ function providerCard(
           cardActions,
         ])
     : h_flex().items_center().justify_between().gap(6).cursor_pointer()
+      .when(onStartDrag, (el) => el.pl(PROVIDER_GRIP_INSET))
       .tooltip(toggleLabel)
       .on_mouse_down("left", (event, cx) => {
         if (event.click_count === 2) onToggleProviderCard(cardKey, cx, false);
@@ -665,14 +689,74 @@ function providerCard(
     !collapsed && provider === "codex"
       ? resetCreditsRow(output, t, now, index, resetCreditState, onResetCreditMeasure)
       : null,
+    onStartDrag ? providerGrip(cardKey, title, t, dragging, onStartDrag) : null,
   ].filter(Boolean);
 
-  return v_flex().id(`provider-${provider}-${index}`)
+  return v_flex().id(`provider-card-${cardKey}`).relative().flex_none()
     .when(collapsed, (el) => el.cursor_pointer()
       .on_click((_event, cx) => onToggleProviderCard(cardKey, cx, true)))
     .on_size_change((size, cx) => onCardMeasure(cardKey, size.height, cx))
     .gap(6).p(8)
-    .bg(t.surface).border(1).border_color(t.border).rounded(6).children(children);
+    .bg(t.surface).border(1).border_color(dragging ? t.accent : t.border).rounded(6)
+    .when(dragging, (el) => el.shadow_md()).children(children);
+}
+
+function providerCardPositions(groups, order, heights) {
+  const tops = new Map();
+  const centers = new Map();
+  let top = 0;
+  for (const provider of order) {
+    const groupTop = top;
+    for (const { cardKey } of groups.get(provider)) {
+      tops.set(cardKey, top);
+      top += heights[cardKey] + PROVIDER_CARD_GAP;
+    }
+    centers.set(provider, (groupTop + top - PROVIDER_CARD_GAP) / 2);
+  }
+  return { tops, centers, height: top - PROVIDER_CARD_GAP };
+}
+
+function providerCardList(cards, cardHeights, drag, scroll, t, renderCard, onUpdateDrag) {
+  const groups = new Map();
+  for (const card of cards) {
+    if (!groups.has(card.provider)) groups.set(card.provider, []);
+    groups.get(card.provider).push(card);
+  }
+  const canDrag = groups.size > 1 && cards.every(({ cardKey }) => Number.isFinite(cardHeights[cardKey]));
+  const dragging = canDrag && drag?.offset != null && groups.has(drag.provider);
+  const order = [...groups.keys()];
+  const positions = canDrag ? providerCardPositions(groups, order, cardHeights) : null;
+  const content = v_flex().id("tokscale-provider-cards").relative().flex_none().w_full().gap(PROVIDER_CARD_GAP);
+
+  if (positions) {
+    const previewOrder = dragging ? order.filter((provider) => provider !== drag.provider) : order;
+    if (dragging) previewOrder.splice(drag.targetIndex, 0, drag.provider);
+    const preview = dragging ? providerCardPositions(groups, previewOrder, cardHeights) : positions;
+    const floatingCards = dragging ? groups.get(drag.provider) : [];
+    const restingCards = dragging ? cards.filter(({ provider }) => provider !== drag.provider) : cards;
+    content.h(positions.height).overflow_hidden();
+    for (const { cardKey } of floatingCards) {
+      content.child(div().id(`provider-drop-${cardKey}`).absolute().left(0).right(0)
+        .top(preview.tops.get(cardKey)).h(cardHeights[cardKey]).rounded(6)
+        .bg(t.raised).border(1).border_color(t.accent).opacity(0.5).transition("top", PROVIDER_SLIDE));
+    }
+    for (const card of [...restingCards, ...floatingCards]) {
+      const floating = dragging && card.provider === drag.provider;
+      const top = floating ? positions.tops.get(card.cardKey) + drag.offset : preview.tops.get(card.cardKey);
+      content.child(renderCard(card, canDrag, floating).absolute().left(0).right(0).top(top)
+        .transition("top", floating ? { duration: 35, easing: "linear" } : PROVIDER_SLIDE));
+    }
+  } else {
+    content.children(cards.map((card) => renderCard(card, false, false)));
+  }
+
+  const id = "tokscale-provider-scroll";
+  return div().id("tokscale-provider-viewport").flex_1().min_h(0).relative()
+    .when(positions, (el) => el
+      .on_window_mouse_move((event, cx) => onUpdateDrag(event, cx, positions.centers, false))
+      .on_window_mouse_up("left", (event, cx) => onUpdateDrag(event, cx, positions.centers, true)))
+    .child(v_flex().id(id).absolute().inset_0().overflow_y_scroll().track_scroll(scroll).child(content))
+    .child(Scrollbar.vertical(id).absolute().inset_0());
 }
 
 export function estimatedFullHeight(outputs, error, measuredCardHeights = {}, collapsedCards = {}) {
@@ -755,7 +839,7 @@ export function verticalPanel({
   const statusTooltip = error
     ? `Failed to query Tokscale: ${error}`
     : activeMode
-      ? "Fast refresh: an agent is working"
+      ? QUOTA_POLLING_TOOLTIP
       : updatedAt
         ? `Updated ${elapsedText(updatedAt, now)} ago`
         : "Waiting for the first refresh";
@@ -817,7 +901,7 @@ export function compactPanel({
 }) {
   const hasData = outputs.length > 0;
   const statusTooltip = activeMode
-    ? "Fast refresh: an agent is working"
+    ? QUOTA_POLLING_TOOLTIP
     : error ?? (updatedAt ? `Updated ${elapsedText(updatedAt, now)} ago` : "Waiting for the first refresh");
   const compactContent = hasData
     ? v_flex().id("tokscale-compact-list").flex_1().min_h(0).w(36).items_center()
@@ -851,11 +935,12 @@ export function fullPanel({
   updateState, onRefresh, onOpenSettings, onInstallUpdate, onDeferUpdate,
   onToggleMode, onSize, onCardMeasure, resetCreditLayouts, onResetCreditMeasure,
   collapsedCards, collapsedSummaryWidths, onToggleProviderCard, onSummaryMeasure, emptyMessage,
+  cardHeights, drag, dragFocus, scroll, onStartDrag, onUpdateDrag, onCancelDrag,
 }) {
   const hasData = outputs.length > 0;
   const compactHeader = width < 360;
   const status = activeMode
-    ? "Fast refresh"
+    ? "Quota polling"
     : error
       ? "Failed to query Tokscale"
       : loading
@@ -864,7 +949,7 @@ export function fullPanel({
           ? `Updated ${elapsedText(updatedAt, now)} ago`
           : "Waiting for the first refresh";
   const statusTooltip = activeMode
-    ? "Fast refresh: an agent is working"
+    ? QUOTA_POLLING_TOOLTIP
     : error
       ? `Failed to query Tokscale: ${error}`
       : loading
@@ -875,7 +960,7 @@ export function fullPanel({
   const compactStatus = width < 220
     ? activeMode ? "●" : error ? "!" : loading ? "…" : updatedAt ? "◷" : "·"
     : activeMode
-      ? "Fast"
+      ? "Polling"
       : error
         ? "Error"
         : loading
@@ -911,6 +996,7 @@ export function fullPanel({
     };
   });
   const collapsedProviderCards = providerCards.filter((card) => card.collapsed);
+  const hasProviderGrip = new Set(providerCards.map(({ provider }) => provider)).size > 1;
   const collapsedInlineWidth = collapsedProviderCards.reduce((widest, card) => {
     const title = providerTitle(card.provider) || "AI provider";
     const titleWidth = estimateTextWidth(title, 12) + 4;
@@ -920,6 +1006,7 @@ export function fullPanel({
     const actionsWidth = COLLAPSED_TOGGLE_WIDTH
       + (hasStatus ? COLLAPSED_STATUS_WIDTH + COLLAPSED_STATUS_GAP : 0);
     const requiredWidth = COLLAPSED_CARD_HORIZONTAL_INSET
+      + (hasProviderGrip ? PROVIDER_GRIP_INSET : 0)
       + titleWidth + COLLAPSED_CONTENT_GAP + summaryWidth
       + COLLAPSED_ACTION_GAP + actionsWidth;
     return Math.max(widest, requiredWidth);
@@ -969,8 +1056,8 @@ export function fullPanel({
       ? div().text_size(10).text_color(t.blocked).child(error)
       : null,
     hasData
-      ? v_flex().flex_1().gap(6).overflow_y_scrollbar()
-        .children(providerCards.map(({ output, index, provider, cardKey, collapsed }) => {
+      ? providerCardList(providerCards, cardHeights, drag, scroll, t,
+        ({ output, index, provider, cardKey, collapsed }, canDrag, dragging) => {
           const rowKey = cardKey;
           const resetCreditState = resetCreditLayouts[rowKey] ??= {
             width: null,
@@ -991,8 +1078,10 @@ export function fullPanel({
             summaryBelow,
             onToggleProviderCard,
             onSummaryMeasure,
+            dragging,
+            canDrag ? (event, cx) => onStartDrag(provider, event, cx) : null,
           );
-        }))
+        }, onUpdateDrag)
       : v_flex().flex_1().items_center().justify_center().p(12)
         .text_size(11).text_color(t.muted)
         .child(loading
@@ -1004,6 +1093,10 @@ export function fullPanel({
   ].filter(Boolean);
 
   return v_flex().id("tokscale-root").size_full().bg(t.chrome).p(8).gap(6)
+    .track_focus(dragFocus)
+    .on_key_down((event, cx) => {
+      if (event.key === "escape") onCancelDrag(cx);
+    })
     .on_size_change((size, cx) => onSize(size, cx))
     .children(children);
 }

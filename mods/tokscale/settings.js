@@ -30,6 +30,9 @@ function normalizeSettings(value) {
       ...providers,
       visibility: providers.visibility === "agents" ? "agents" : "all",
       collapsedCards: isRecord(providers.collapsedCards) ? providers.collapsedCards : {},
+      order: Array.isArray(providers.order)
+        ? [...new Set(providers.order.filter((key) => typeof key === "string" && key))]
+        : [],
     },
   };
 }

@@ -1,4 +1,5 @@
 import { View } from "gpui-kit";
+import { ScrollHandle } from "gpui-base";
 import {
   agents,
   checking,
@@ -44,6 +45,7 @@ const TICK_MS = 60 * 1000;
 const ACTIVE_REFRESH_MS = 60 * 1000;
 const IDLE_REFRESH_MS = 5 * 60 * 1000;
 const FULL_PANEL_SIZE_BUFFER = 20;
+const PROVIDER_DRAG_THRESHOLD = 4;
 const PROVIDER_AGENT_ALIASES = {
   antigravity: ["antigravity", "agy"],
   // Tokscale still calls this quota provider "cursor" while Herdr identifies
@@ -89,6 +91,10 @@ function visibleProviderOutputs(outputs, visibility, openAgents) {
   return outputs.filter((output) => openProviders.has(providerKey(output)));
 }
 
+function preferredProviderOrder(outputs, savedOrder) {
+  return [...new Set([...savedOrder, ...TARGETS, ...outputs.map(providerKey)])];
+}
+
 function findLayoutNode(node, id) {
   if (node?.id === id) return node;
   for (const child of node?.children ?? []) {
@@ -130,6 +136,9 @@ export default class Tokscale extends View {
     this.resetCountdownTimer = null;
     this.resetCreditLayouts = {};
     this.fullCardHeights = {};
+    this.providerDrag = null;
+    this.providerScroll = ScrollHandle.new();
+    this.providerDragFocus = cx.focus_handle();
     this.collapsedSummaryWidths = {};
     this.lastProviderCardExpansion = null;
     this.lastProviderVisibilitySignature = null;
@@ -360,7 +369,7 @@ export default class Tokscale extends View {
 
   recordProviderCardMeasure(cardKey, windowHeight, cx) {
     const zoom = settings().zoom || 1;
-    const height = Math.ceil(windowHeight / zoom);
+    const height = windowHeight / zoom;
     if (!Number.isFinite(height) || height <= 0 || this.fullCardHeights[cardKey] === height) return;
     this.fullCardHeights[cardKey] = height;
     if (this.renderedMode === "full") {
@@ -368,6 +377,66 @@ export default class Tokscale extends View {
       this.resizePanelForMode("full");
     }
     cx.notify();
+  }
+
+  startProviderDrag(provider, event, cx) {
+    this.providerDrag = {
+      provider,
+      startY: event.position.y,
+      startScroll: this.providerScroll.offset().y,
+      offset: null,
+      targetIndex: -1,
+    };
+    this.providerDragFocus.focus();
+  }
+
+  cancelProviderDrag(cx) {
+    this.providerDrag = null;
+    cx.notify();
+  }
+
+  updateProviderDrag(event, cx, centers, dropping = false) {
+    const drag = this.providerDrag;
+    if (!drag) return;
+    if ((!dropping && event.pressed_button !== "left") || !event.local_position || !event.bounds) {
+      this.cancelProviderDrag(cx);
+      return;
+    }
+    const zoom = settings().zoom || 1;
+    const scroll = this.providerScroll.offset().y;
+    const offset = (event.position.y - drag.startY) / zoom + scroll - drag.startScroll;
+    const { x, y } = event.local_position;
+    const pointerY = y / zoom + scroll;
+    let targetIndex = 0;
+    for (const [provider, center] of centers) {
+      if (provider !== drag.provider && pointerY > center) targetIndex += 1;
+    }
+    const moved = drag.offset !== null || Math.abs(offset) >= PROVIDER_DRAG_THRESHOLD;
+
+    if (dropping) {
+      const inside = x >= 0 && x < event.bounds.width && y >= 0 && y < event.bounds.height;
+      if (inside && moved) this.saveProviderOrder(drag.provider, targetIndex, [...centers.keys()]);
+      this.cancelProviderDrag(cx);
+    } else if (moved && (offset !== drag.offset || targetIndex !== drag.targetIndex)) {
+      drag.offset = offset;
+      drag.targetIndex = targetIndex;
+      cx.notify();
+    }
+  }
+
+  saveProviderOrder(provider, targetIndex, visibleOrder) {
+    const currentIndex = visibleOrder.indexOf(provider);
+    if (targetIndex === currentIndex) return;
+    const visible = new Set(visibleOrder);
+    const reordered = visibleOrder.filter((key) => key !== provider);
+    reordered.splice(targetIndex, 0, provider);
+    const saved = readTokscaleSettings();
+    const order = preferredProviderOrder(this.outputs, saved.providers.order);
+    // Replace only the slots that were visible during the drag.
+    let index = 0;
+    updateTokscaleSettings({
+      providers: { order: order.map((key) => visible.has(key) ? reordered[index++] : key) },
+    });
   }
 
   recordCollapsedSummaryMeasure(cardKey, windowWidth, cx) {
@@ -392,14 +461,7 @@ export default class Tokscale extends View {
         }
         const parsed = JSON.parse(result.stdout);
         if (!Array.isArray(parsed)) throw new Error("Tokscale returned invalid JSON. Expected a list.");
-        this.outputs = parsed
-          .filter((output) => providerKey(output))
-          .sort((a, b) => {
-            const aIndex = TARGETS.indexOf(providerKey(a));
-            const bIndex = TARGETS.indexOf(providerKey(b));
-            return (aIndex < 0 ? TARGETS.length : aIndex)
-              - (bIndex < 0 ? TARGETS.length : bIndex);
-          });
+        this.outputs = parsed.filter((output) => providerKey(output));
         this.updatedAt = Date.now();
         this.scheduleResetCountdown(cx);
       } catch (error) {
@@ -455,7 +517,10 @@ export default class Tokscale extends View {
     const savedSettings = readTokscaleSettings();
     const providerVisibility = savedSettings.providers.visibility;
     const openAgents = providerVisibility === "agents" ? agents() : [];
-    const outputs = visibleProviderOutputs(allOutputs, providerVisibility, openAgents);
+    const visibleOutputs = visibleProviderOutputs(allOutputs, providerVisibility, openAgents);
+    const order = preferredProviderOrder(allOutputs, savedSettings.providers.order);
+    const ranks = new Map(order.map((key, index) => [key, index]));
+    const outputs = [...visibleOutputs].sort((a, b) => ranks.get(providerKey(a)) - ranks.get(providerKey(b)));
     const emptyMessage = providerVisibility === "agents" && allOutputs.length > 0 && outputs.length === 0
       ? "No providers with an open agent in Herdr."
       : null;
@@ -468,13 +533,16 @@ export default class Tokscale extends View {
     const verticalCompact = !compact && (outputs.length > 0 || Boolean(emptyMessage))
       && this.panelMode === "reduced";
     this.renderedMode = compact ? "horizontal" : verticalCompact ? "reduced" : "full";
-    const providerSignature = `${providerVisibility}:${outputs.map((output, index) =>
+    const providerSignature = `${providerVisibility}:${visibleOutputs.map((output, index) =>
       `${providerKey(output)}:${index}`).join(",")}`;
     if (this.lastProviderVisibilitySignature !== null
         && this.lastProviderVisibilitySignature !== providerSignature) {
       cx.timer.after(1, (cx) => this.resizePanelForMode(readTokscaleSettings().panel.mode));
     }
     this.lastProviderVisibilitySignature = providerSignature;
+    const dragSignature = JSON.stringify([this.renderedMode, outputs.map(providerKey)]);
+    if (this.dragSignature !== dragSignature) this.providerDrag = null;
+    this.dragSignature = dragSignature;
     const view = {
       t,
       now,
@@ -507,6 +575,18 @@ export default class Tokscale extends View {
       ...view,
       width: this.size?.width ?? 0,
       resetCreditLayouts: this.resetCreditLayouts,
+      cardHeights: this.fullCardHeights,
+      drag: this.providerDrag,
+      dragFocus: this.providerDragFocus,
+      scroll: this.providerScroll,
+      onStartDrag: (provider, event, cx) => this.startProviderDrag(provider, event, cx),
+      onUpdateDrag: (event, cx, centers, dropping) => this.updateProviderDrag(event, cx, centers, dropping),
+      onCancelDrag: (cx) => {
+        if (this.providerDrag) {
+          cx.stop_propagation();
+          this.cancelProviderDrag(cx);
+        }
+      },
       collapsedCards: savedSettings.providers.collapsedCards,
       collapsedSummaryWidths: this.collapsedSummaryWidths,
       onResetCreditMeasure: (rowKey, kind, key, width, cx) =>

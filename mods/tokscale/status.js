@@ -2,6 +2,7 @@ const FEEDS = {
   codex: { url: "https://status.openai.com/feed.rss", service: "Codex CLI" },
   cursor: { url: "https://status.x.ai/feed.xml", service: "Grok Build and Cursor CLI" },
 };
+export const STATUS_PROVIDERS = Object.keys(FEEDS);
 
 const POLL_INTERVAL_MS = 5 * 60 * 1000;
 const MAX_RETRY_MS = 60 * 60 * 1000;

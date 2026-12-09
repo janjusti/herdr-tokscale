@@ -26,7 +26,7 @@ import {
   updateSettingsPanel,
   verticalPanel,
 } from "./rows.js";
-import { pollProviderStatus } from "./status.js";
+import { pollProviderStatus, STATUS_PROVIDERS } from "./status.js";
 import {
   checkTokscaleUpdate,
   beginTokscaleUpdateCheck,
@@ -44,6 +44,50 @@ const TICK_MS = 60 * 1000;
 const ACTIVE_REFRESH_MS = 60 * 1000;
 const IDLE_REFRESH_MS = 5 * 60 * 1000;
 const FULL_PANEL_SIZE_BUFFER = 20;
+const PROVIDER_AGENT_ALIASES = {
+  antigravity: ["antigravity", "agy"],
+  // Tokscale still calls this quota provider "cursor" while Herdr identifies
+  // the replacement client as Grok Build.
+  cursor: ["cursor", "grok", "grok-build", "xai"],
+  grok: ["grok", "grok-build", "xai"],
+  "grok-build": ["grok-build", "grok", "xai"],
+  "grok-bot": ["grok-bot", "grokbot"],
+  xai: ["xai", "grok", "grok-build"],
+};
+
+function identifierTokens(value) {
+  return String(value ?? "").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+}
+
+function agentIdentifiers(agent) {
+  return [agent?.app, agent?.program?.key, agent?.program?.name]
+    .flatMap((value) => {
+      const tokens = identifierTokens(value);
+      return tokens.length ? [...tokens, tokens.join("")] : [];
+    });
+}
+
+function providersWithOpenAgents(openAgents, outputs) {
+  const providers = new Set();
+  const availableProviders = [...new Set(outputs.map(providerKey).filter(Boolean))];
+  for (const agent of openAgents ?? []) {
+    const identifiers = agentIdentifiers(agent);
+    for (const provider of availableProviders) {
+      const aliases = PROVIDER_AGENT_ALIASES[provider] ?? [provider];
+      if (aliases.some((alias) => {
+        const tokens = identifierTokens(alias);
+        return tokens.length > 0 && identifiers.includes(tokens.join(""));
+      })) providers.add(provider);
+    }
+  }
+  return providers;
+}
+
+function visibleProviderOutputs(outputs, visibility, openAgents) {
+  if (visibility !== "agents") return outputs;
+  const openProviders = providersWithOpenAgents(openAgents, outputs);
+  return outputs.filter((output) => openProviders.has(providerKey(output)));
+}
 
 function findLayoutNode(node, id) {
   if (node?.id === id) return node;
@@ -86,6 +130,9 @@ export default class Tokscale extends View {
     this.resetCountdownTimer = null;
     this.resetCreditLayouts = {};
     this.fullCardHeights = {};
+    this.collapsedSummaryWidths = {};
+    this.lastProviderCardExpansion = null;
+    this.lastProviderVisibilitySignature = null;
     this.providerStatuses = {};
     this.updateState = readTokscaleUpdateState();
     const savedSettings = readTokscaleSettings();
@@ -190,7 +237,7 @@ export default class Tokscale extends View {
 
   refreshProviderStatuses(cx) {
     if (!window()?.visible) return;
-    for (const provider of TARGETS) {
+    for (const provider of STATUS_PROVIDERS) {
       cx.spawn(async (cx) => {
         const status = await pollProviderStatus(provider, cx);
         if (this.providerStatuses[provider] === status) return;
@@ -256,9 +303,20 @@ export default class Tokscale extends View {
     const tree = layout();
     const node = findModNode(tree, installedTokscaleModName(tree));
     if (!node?.id) return;
+    const savedSettings = readTokscaleSettings();
+    const outputs = savedSettings.providers.visibility === "agents"
+      ? visibleProviderOutputs(this.outputs, "agents", agents())
+      : this.outputs;
+    const showEmptyMessage = savedSettings.providers.visibility === "agents"
+      && this.outputs.length > 0 && outputs.length === 0;
     const desiredHeight = mode === "full"
-      ? estimatedFullHeight(this.outputs, this.error, this.fullCardHeights) + FULL_PANEL_SIZE_BUFFER
-      : estimatedVerticalHeight(this.outputs);
+      ? estimatedFullHeight(
+        outputs,
+        this.error,
+        this.fullCardHeights,
+        savedSettings.providers.collapsedCards,
+      ) + FULL_PANEL_SIZE_BUFFER
+      : estimatedVerticalHeight(outputs, showEmptyMessage);
     const height = Math.max(node.min ?? 0, Math.ceil(desiredHeight));
     if (node.size?.px === height) return;
     run("layout.resize", { id: node.id, px: height });
@@ -271,15 +329,52 @@ export default class Tokscale extends View {
     cx.notify();
   }
 
-  recordProviderCardMeasure(provider, windowHeight, cx) {
+  setProviderVisibility(visibility, cx) {
+    if (readTokscaleSettings().providers.visibility === visibility) return;
+    updateTokscaleSettings({ providers: { visibility } });
+    cx.notify();
+  }
+
+  toggleProviderCard(cardKey, cx, wasCollapsed) {
+    const saved = readTokscaleSettings();
+    const providers = saved.providers ?? {};
+    const collapsedCards = { ...(providers.collapsedCards ?? {}) };
+    const isCollapsed = collapsedCards[cardKey] === true;
+    if (wasCollapsed) {
+      if (!isCollapsed) return;
+      this.lastProviderCardExpansion = { cardKey, at: Date.now() };
+      delete collapsedCards[cardKey];
+    } else {
+      if (isCollapsed) return;
+      const justExpanded = this.lastProviderCardExpansion?.cardKey === cardKey
+        && Date.now() - this.lastProviderCardExpansion.at < 750;
+      this.lastProviderCardExpansion = null;
+      if (justExpanded) return;
+      collapsedCards[cardKey] = true;
+    }
+    updateTokscaleSettings({
+      providers: { ...providers, collapsedCards },
+    });
+    cx.notify();
+  }
+
+  recordProviderCardMeasure(cardKey, windowHeight, cx) {
     const zoom = settings().zoom || 1;
     const height = Math.ceil(windowHeight / zoom);
-    if (!Number.isFinite(height) || height <= 0 || this.fullCardHeights[provider] === height) return;
-    this.fullCardHeights[provider] = height;
+    if (!Number.isFinite(height) || height <= 0 || this.fullCardHeights[cardKey] === height) return;
+    this.fullCardHeights[cardKey] = height;
     if (this.renderedMode === "full") {
       if (this.panelMode === null) this.panelMode = "full";
       this.resizePanelForMode("full");
     }
+    cx.notify();
+  }
+
+  recordCollapsedSummaryMeasure(cardKey, windowWidth, cx) {
+    const zoom = settings().zoom || 1;
+    const width = Math.ceil(windowWidth / zoom);
+    if (!Number.isFinite(width) || width <= 0 || this.collapsedSummaryWidths[cardKey] === width) return;
+    this.collapsedSummaryWidths[cardKey] = width;
     cx.notify();
   }
 
@@ -298,8 +393,13 @@ export default class Tokscale extends View {
         const parsed = JSON.parse(result.stdout);
         if (!Array.isArray(parsed)) throw new Error("Tokscale returned invalid JSON. Expected a list.");
         this.outputs = parsed
-          .filter((output) => TARGETS.includes(providerKey(output)))
-          .sort((a, b) => TARGETS.indexOf(providerKey(a)) - TARGETS.indexOf(providerKey(b)));
+          .filter((output) => providerKey(output))
+          .sort((a, b) => {
+            const aIndex = TARGETS.indexOf(providerKey(a));
+            const bIndex = TARGETS.indexOf(providerKey(b));
+            return (aIndex < 0 ? TARGETS.length : aIndex)
+              - (bIndex < 0 ? TARGETS.length : bIndex);
+          });
         this.updatedAt = Date.now();
         this.scheduleResetCountdown(cx);
       } catch (error) {
@@ -332,11 +432,15 @@ export default class Tokscale extends View {
   render(cx) {
     const t = theme();
     if (this.settingsOverlay) {
+      const savedSettings = readTokscaleSettings();
       return updateSettingsPanel({
         t,
         updateState: readTokscaleUpdateState(),
         updateMode: readTokscaleUpdateMode(),
+        providerVisibility: savedSettings.providers.visibility,
         onSelectMode: (mode, cx) => this.setUpdateMode(mode, cx),
+        onSelectProviderVisibility: (visibility, cx) =>
+          this.setProviderVisibility(visibility, cx),
         onCheckUpdate: (cx) => this.checkUpdate(cx, true),
         onInstallUpdate: (cx) => this.installUpdate(cx),
         onDeferUpdate: (cx) => this.deferUpdate(cx),
@@ -347,22 +451,36 @@ export default class Tokscale extends View {
       });
     }
     const now = Date.now();
-    const outputs = this.outputs ?? [];
+    const allOutputs = this.outputs ?? [];
     const savedSettings = readTokscaleSettings();
+    const providerVisibility = savedSettings.providers.visibility;
+    const openAgents = providerVisibility === "agents" ? agents() : [];
+    const outputs = visibleProviderOutputs(allOutputs, providerVisibility, openAgents);
+    const emptyMessage = providerVisibility === "agents" && allOutputs.length > 0 && outputs.length === 0
+      ? "No providers with an open agent in Herdr."
+      : null;
     this.updateState = readTokscaleUpdateState();
     this.updateMode = savedSettings.updates.mode;
     this.panelMode = savedSettings.panel.mode;
     const tree = layout();
     const sidebar = sidebarWidth(tree);
     const compact = sidebar < 160;
-    const verticalCompact = !compact && outputs.length > 0
+    const verticalCompact = !compact && (outputs.length > 0 || Boolean(emptyMessage))
       && this.panelMode === "reduced";
     this.renderedMode = compact ? "horizontal" : verticalCompact ? "reduced" : "full";
+    const providerSignature = `${providerVisibility}:${outputs.map((output, index) =>
+      `${providerKey(output)}:${index}`).join(",")}`;
+    if (this.lastProviderVisibilitySignature !== null
+        && this.lastProviderVisibilitySignature !== providerSignature) {
+      cx.timer.after(1, (cx) => this.resizePanelForMode(readTokscaleSettings().panel.mode));
+    }
+    this.lastProviderVisibilitySignature = providerSignature;
     const view = {
       t,
       now,
       width: this.size?.width ?? 0,
       outputs,
+      emptyMessage,
       loading: this.loading,
       error: this.error,
       activeMode: this.refreshInterval === ACTIVE_REFRESH_MS,
@@ -370,13 +488,13 @@ export default class Tokscale extends View {
       providerStatuses: this.providerStatuses,
       updateState: this.updateState,
       updateMode: this.updateMode,
-      canToggleMode: outputs.length > 0 && Boolean(findModNode(tree, installedTokscaleModName(tree))?.id),
+      canToggleMode: allOutputs.length > 0 && Boolean(findModNode(tree, installedTokscaleModName(tree))?.id),
       onRefresh: (cx) => this.refresh(cx),
       onOpenSettings: (_cx) => this.openSettings(),
       onInstallUpdate: (cx) => this.installUpdate(cx),
       onDeferUpdate: (cx) => this.deferUpdate(cx),
       onToggleMode: (cx) => this.togglePanelMode(cx, verticalCompact),
-      onCardMeasure: (provider, height, cx) => this.recordProviderCardMeasure(provider, height, cx),
+      onCardMeasure: (cardKey, height, cx) => this.recordProviderCardMeasure(cardKey, height, cx),
       onSize: (size, cx) => {
         const zoom = settings().zoom || 1;
         this.size = { width: size.width / zoom, height: size.height / zoom };
@@ -389,8 +507,14 @@ export default class Tokscale extends View {
       ...view,
       width: this.size?.width ?? 0,
       resetCreditLayouts: this.resetCreditLayouts,
+      collapsedCards: savedSettings.providers.collapsedCards,
+      collapsedSummaryWidths: this.collapsedSummaryWidths,
       onResetCreditMeasure: (rowKey, kind, key, width, cx) =>
         this.recordResetCreditMeasure(rowKey, kind, key, width, cx),
+      onToggleProviderCard: (cardKey, cx, wasCollapsed) =>
+        this.toggleProviderCard(cardKey, cx, wasCollapsed),
+      onSummaryMeasure: (cardKey, width, cx) =>
+        this.recordCollapsedSummaryMeasure(cardKey, width, cx),
     });
   }
 }

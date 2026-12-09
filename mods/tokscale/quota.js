@@ -15,10 +15,14 @@ const RESET_HIGHLIGHT_BEFORE_MS = {
   codexFiveHour: HOUR_MS,
   codexWeekly: 2 * DAY_MS,
 };
-export const TARGETS = ["cursor", "codex"];
+export const TARGETS = ["cursor", "codex", "antigravity"];
 
 export function providerKey(output) {
   return String(output?.provider ?? "").trim().toLowerCase();
+}
+
+export function providerCardKey(provider, occurrence) {
+  return `${provider || "provider"}:${occurrence}`;
 }
 
 export function accountName(output) {
@@ -170,7 +174,8 @@ function formatRemainingPercent(value) {
   return `${Math.round(value)}%`;
 }
 
-function formatProvidedPercent(value, fallback) {
+function formatProvidedPercent(value, fallback, provider) {
+  if (provider === "antigravity") return formatPercent(fallback);
   if (typeof value === "string") {
     const text = value.trim();
     if (text && Number.isFinite(Number(text))) return `${text}%`;
@@ -223,6 +228,7 @@ function windowDurationMs(metric, provider, resetDate) {
   }
 
   if (/weekly|week/.test(label)) return 7 * DAY_MS;
+  if (/\b(?:five|5)[ -]?hours?\b/.test(label)) return 5 * HOUR_MS;
   if (provider === "codex" && /session/.test(label)) return 5 * HOUR_MS;
   if (provider === "cursor" && resetDate) return MONTH_CYCLE_MS;
   return null;
@@ -231,8 +237,13 @@ function windowDurationMs(metric, provider, resetDate) {
 function resetHighlightThreshold(metric, provider) {
   const label = String(metric?.label ?? "").trim().toLowerCase();
   if (provider === "cursor") return RESET_HIGHLIGHT_BEFORE_MS.cursor;
-  if (provider === "codex" && /^5h$/.test(label)) return RESET_HIGHLIGHT_BEFORE_MS.codexFiveHour;
-  if (provider === "codex" && /weekly|week/.test(label)) return RESET_HIGHLIGHT_BEFORE_MS.codexWeekly;
+  const hasFiveHourWindow = /^5h$/.test(label) || /\b(?:five|5)[ -]?hours?\b/.test(label);
+  if (["codex", "antigravity"].includes(provider) && hasFiveHourWindow) {
+    return RESET_HIGHLIGHT_BEFORE_MS.codexFiveHour;
+  }
+  if (["codex", "antigravity"].includes(provider) && /weekly|week/.test(label)) {
+    return RESET_HIGHLIGHT_BEFORE_MS.codexWeekly;
+  }
   return null;
 }
 
@@ -254,9 +265,10 @@ function dailyPaceInfo(metric, provider, remaining, now) {
 
 function exhaustionEstimate(metric, provider, used, remaining, duration, timeLeft) {
   const label = String(metric?.label ?? "").trim();
-  const isCodexShortWindow = provider === "codex" && duration > 0 && duration < DAY_MS;
+  const isShortWindowProvider = ["codex", "antigravity"].includes(provider);
+  const isShortWindow = isShortWindowProvider && duration > 0 && duration < DAY_MS;
   const isCursorModels = provider === "cursor" && /models?/i.test(label);
-  if ((!isCodexShortWindow && !isCursorModels) || !duration || !Number.isFinite(timeLeft)
+  if ((!isShortWindow && !isCursorModels) || !duration || !Number.isFinite(timeLeft)
     || timeLeft <= 0 || !Number.isFinite(used) || used <= 0
     || !Number.isFinite(remaining) || remaining <= 0) return null;
 
@@ -399,7 +411,7 @@ export function metricFacts(metric, provider, now, t, weeklyCapacity) {
   const value = validPercent ? Math.max(0, Math.min(100, remaining)) : 0;
   const remainingPercentText = validPercent ? formatRemainingPercent(value) : null;
   const remainingTooltipPercent = validPercent
-    ? formatProvidedPercent(metric?.remaining_percent, remaining)
+    ? formatProvidedPercent(metric?.remaining_percent, value, provider)
     : null;
   const quotaLabel = String(metric?.label ?? "Quota");
   const customLabel = typeof metric?.remaining_label === "string" && metric.remaining_label.trim()

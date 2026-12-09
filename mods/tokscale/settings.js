@@ -13,6 +13,7 @@ function normalizeSettings(value) {
   const saved = isRecord(value) ? value : {};
   const updates = isRecord(saved.updates) ? saved.updates : {};
   const panel = isRecord(saved.panel) ? saved.panel : {};
+  const providers = isRecord(saved.providers) ? saved.providers : {};
   return {
     // Preserve future preference groups as fields are added.
     ...saved,
@@ -24,6 +25,11 @@ function normalizeSettings(value) {
     panel: {
       ...panel,
       mode: panel.mode === "reduced" ? "reduced" : "full",
+    },
+    providers: {
+      ...providers,
+      visibility: providers.visibility === "agents" ? "agents" : "all",
+      collapsedCards: isRecord(providers.collapsedCards) ? providers.collapsedCards : {},
     },
   };
 }
@@ -58,11 +64,19 @@ export function updateTokscaleSettings(patch = {}) {
   const current = readTokscaleSettings();
   const updates = isRecord(changes.updates) ? changes.updates : {};
   const panel = isRecord(changes.panel) ? changes.panel : {};
+  const providers = isRecord(changes.providers) ? changes.providers : {};
   const next = normalizeSettings({
     ...current,
     ...changes,
     updates: { ...current.updates, ...updates },
     panel: { ...current.panel, ...panel },
+    providers: {
+      ...current.providers,
+      ...providers,
+      collapsedCards: isRecord(providers.collapsedCards)
+        ? providers.collapsedCards
+        : current.providers.collapsedCards,
+    },
   });
   setShared(SETTINGS_KEY, next);
   return next;

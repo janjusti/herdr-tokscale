@@ -30,6 +30,9 @@ function normalizeSettings(value) {
       ...providers,
       visibility: providers.visibility === "agents" ? "agents" : "all",
       collapsedCards: isRecord(providers.collapsedCards) ? providers.collapsedCards : {},
+      collapsedMetrics: isRecord(providers.collapsedMetrics) ? providers.collapsedMetrics : {},
+      hiddenProviders: isRecord(providers.hiddenProviders) ? providers.hiddenProviders : {},
+      hiddenCategories: isRecord(providers.hiddenCategories) ? providers.hiddenCategories : {},
       order: Array.isArray(providers.order)
         ? [...new Set(providers.order.filter((key) => typeof key === "string" && key))]
         : [],
@@ -79,6 +82,15 @@ export function updateTokscaleSettings(patch = {}) {
       collapsedCards: isRecord(providers.collapsedCards)
         ? providers.collapsedCards
         : current.providers.collapsedCards,
+      collapsedMetrics: isRecord(providers.collapsedMetrics)
+        ? providers.collapsedMetrics
+        : current.providers.collapsedMetrics,
+      hiddenProviders: isRecord(providers.hiddenProviders)
+        ? providers.hiddenProviders
+        : current.providers.hiddenProviders,
+      hiddenCategories: isRecord(providers.hiddenCategories)
+        ? providers.hiddenCategories
+        : current.providers.hiddenCategories,
     },
   });
   setShared(SETTINGS_KEY, next);

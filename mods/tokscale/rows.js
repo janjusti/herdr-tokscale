@@ -164,9 +164,29 @@ function settingsChoice({ id, label, description, selected, t, onClick }) {
     ]);
 }
 
+function settingsFilterToggle({ id, label, visible, t, onClick, tooltipLabel = label, nested = false }) {
+  const state = visible ? "Included" : "Hidden";
+  return h_flex().id(id).items_center().justify_between().gap(8).px(8).p(6).rounded(5)
+    .when(nested, (el) => el.pl(14))
+    .bg(visible ? (nested ? t.surface : t.raised) : t.surface)
+    .border(1).border_color(visible ? t.border : t.input)
+    .hover((style) => style.bg(t.hover))
+    .tooltip(`${tooltipLabel} · ${visible ? "Included by permanent filters" : "Hidden by a permanent filter"}`)
+    .on_click((_event, cx) => onClick(cx))
+    .children([
+      div().flex_1().min_w(0).truncate().text_size(10)
+        .text_color(visible ? t.foreground : t.muted).tooltip(tooltipLabel).child(label),
+      h_flex().flex_none().items_center().gap(4).children([
+        div().text_size(10).text_color(visible ? t.accent : t.muted).child(visible ? "●" : "○"),
+        div().text_size(9).text_color(visible ? t.accent : t.muted).child(state),
+      ]),
+    ]);
+}
+
 export function updateSettingsPanel({
   t, updateState, updateMode, onSelectMode, onCheckUpdate, onInstallUpdate, onDeferUpdate, onClose,
-  providerVisibility, onSelectProviderVisibility,
+  providerVisibility, onSelectProviderVisibility, filterOptions, hiddenProviders, hiddenCategories,
+  onToggleHiddenProvider, onToggleHiddenCategory,
 }) {
   const busy = updateState?.status === "checking" || updateState?.status === "installing";
   const available = updateState?.status === "available" && !updateState.snoozed;
@@ -186,24 +206,40 @@ export function updateSettingsPanel({
             ? `Up to date${updateState.latestVersion ? ` · ${updateState.latestVersion}` : ""}`
             : "Update status has not been checked yet.";
 
-  return v_flex().id("tokscale-settings-root").w(340).gap(10).p(14).bg(t.surface).children([
-    h_flex().items_center().justify_between().children([
-      div().text_size(14).font_semibold().text_color(t.foreground).child("Tokscale settings"),
-      toolbarButton({
-        id: "tokscale-settings-close",
-        label: "Close",
-        icon: "×",
-        tooltip: "Close settings",
+  const providers = filterOptions?.providers ?? [];
+  const categories = filterOptions?.categories ?? [];
+  const categoriesByProvider = new Map();
+  for (const category of categories) {
+    if (!categoriesByProvider.has(category.provider)) categoriesByProvider.set(category.provider, []);
+    categoriesByProvider.get(category.provider).push(category);
+  }
+  const providerGroups = providers.map((provider, providerIndex) => {
+    const providerCategories = categoriesByProvider.get(provider) ?? [];
+    return v_flex().id(`tokscale-filter-group-${providerIndex}`).gap(4).children([
+      settingsFilterToggle({
+        id: `tokscale-filter-provider-${providerIndex}`,
+        label: providerTitle(provider),
+        visible: hiddenProviders?.[provider] !== true,
         t,
-        compact: false,
-        onClick: onClose,
+        onClick: (cx) => onToggleHiddenProvider(provider, cx),
       }),
-    ]),
-    div().text_size(11).font_semibold().text_color(t.foreground).child("Providers to show"),
+      ...providerCategories.map(({ key, label }, categoryIndex) => settingsFilterToggle({
+        id: `tokscale-filter-category-${providerIndex}-${categoryIndex}`,
+        label,
+        tooltipLabel: `${providerTitle(provider)} · ${label}`,
+        visible: hiddenCategories?.[key] !== true,
+        t,
+        nested: true,
+        onClick: (cx) => onToggleHiddenCategory(key, cx),
+      })),
+    ]);
+  });
+  const settingsContent = [
+    div().text_size(11).font_semibold().text_color(t.foreground).child("Provider visibility mode"),
     settingsChoice({
       id: "tokscale-provider-visibility-all",
       label: "All providers",
-      description: "Show every provider returned by Tokscale.",
+      description: "Include every provider unless a permanent filter hides it.",
       selected: providerVisibility === "all",
       t,
       onClick: (cx) => onSelectProviderVisibility("all", cx),
@@ -211,11 +247,21 @@ export function updateSettingsPanel({
     settingsChoice({
       id: "tokscale-provider-visibility-agents",
       label: "Only providers with an open agent",
-      description: "Show a provider only while a matching agent is open in Herdr.",
+      description: "Limit results to providers with a matching open agent; permanent filters still apply.",
       selected: providerVisibility === "agents",
       t,
       onClick: (cx) => onSelectProviderVisibility("agents", cx),
     }),
+    div().text_size(11).font_semibold().text_color(t.foreground).child("Permanent filters"),
+    div().text_size(9).text_color(t.muted)
+      .child("Hide a whole provider or only one of its quota categories."),
+    div().text_size(10).font_semibold().text_color(t.foreground)
+      .child(`Providers and categories · ${providers.length} providers, ${categories.length} categories`),
+    ...providerGroups,
+    ...(categories.length === 0
+      ? [div().text_size(9).text_color(t.dim)
+        .child("Quota categories appear after Tokscale returns usage data.")]
+      : []),
     div().text_size(11).font_semibold().text_color(t.foreground).child("Updates"),
     div().text_size(10).text_color(t.muted).child("Updates from janjusti/herdr-tokscale"),
     settingsChoice({
@@ -272,6 +318,23 @@ export function updateSettingsPanel({
     ].filter(Boolean)),
     div().text_size(9).text_color(t.dim)
       .child("Updates replace the managed mod files with the repository versions; local edits to those files are overwritten."),
+  ];
+
+  return v_flex().id("tokscale-settings-root").w(340).max_h(640).gap(10).p(14).bg(t.surface).children([
+    h_flex().items_center().justify_between().children([
+      div().text_size(14).font_semibold().text_color(t.foreground).child("Tokscale settings"),
+      toolbarButton({
+        id: "tokscale-settings-close",
+        label: "Close",
+        icon: "×",
+        tooltip: "Close settings",
+        t,
+        compact: false,
+        onClick: onClose,
+      }),
+    ]),
+    v_flex().id("tokscale-settings-content").w_full().h(550).min_h(0)
+      .overflow_y_scrollbar().gap(10).children(settingsContent),
   ]);
 }
 
@@ -314,7 +377,22 @@ function listedResetCredits(output) {
     .sort((a, b) => new Date(a.expires_at).getTime() - new Date(b.expires_at).getTime());
 }
 
-function metricRow(metric, t, id, provider, now, weeklyCapacity, output) {
+function metricCollapseKey(cardKey, index, metric) {
+  const label = String(metric?.label ?? "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "-");
+  return `${cardKey}:metric:${index}:${label}`;
+}
+
+function metricCollapsedByDefault(provider, metric) {
+  return provider === "cursor" && /\bother\s+models?\b/i.test(String(metric?.label ?? ""));
+}
+
+function metricIsCollapsed(provider, metric, key, collapsedMetrics = {}) {
+  return typeof collapsedMetrics?.[key] === "boolean"
+    ? collapsedMetrics[key]
+    : metricCollapsedByDefault(provider, metric);
+}
+
+function metricRow(metric, t, id, provider, now, weeklyCapacity, output, collapsed, onToggle) {
   const facts = metricFacts(metric, provider, now, t, weeklyCapacity);
   const quotaLabel = metricDisplayLabel(provider, output, facts.quotaLabel);
   const details = [
@@ -337,13 +415,27 @@ function metricRow(metric, t, id, provider, now, weeklyCapacity, output) {
         .child(facts.trend.label)
       : null,
   ].filter(Boolean);
-  const children = [
-    h_flex().items_center().justify_between().gap(6).children([
-      div().flex_1().truncate().text_size(10).text_color(t.foreground).child(quotaLabel),
+  const hasDetails = facts.validPercent || details.length > 0;
+  const toggleLabel = `${collapsed ? "Expand" : "Collapse"} ${quotaLabel} details`;
+  const header = h_flex().items_center().justify_between().gap(6)
+    .when(hasDetails, (el) => el.cursor_pointer().px(2).rounded(3)
+      .hover((style) => style.bg(t.hover))
+      .tooltip(toggleLabel)
+      .accessibility_label(toggleLabel)
+      .on_click((_event, cx) => onToggle(cx)))
+    .children([
+      h_flex().flex_1().min_w(0).items_center().gap(4).children([
+        div().w(8).flex_none().text_size(8).text_color(t.muted)
+          .child(hasDetails ? collapsed ? "▸" : "▾" : ""),
+        div().flex_1().min_w(0).truncate().text_size(10).text_color(t.foreground)
+          .tooltip(quotaLabel).child(quotaLabel),
+      ]),
       div().flex_none().text_size(10).text_color(facts.color).font_semibold()
         .tooltip(facts.unavailableText).child(facts.remainingText),
-    ]),
-    facts.validPercent
+    ]);
+  const children = [
+    header,
+    !collapsed && facts.validPercent
       ? (facts.spent
         ? div().h(4).w_full().rounded(2).bg(EXHAUSTED_BAR)
         : h_flex().h(4).gap(1).children(Array.from({ length: 10 }, (_, index) => {
@@ -352,7 +444,9 @@ function metricRow(metric, t, id, provider, now, weeklyCapacity, output) {
             .child(div().w(`${segmentFill}%`).h(4).rounded(2).bg(facts.color));
         })))
       : null,
-    details.length ? h_flex().items_center().justify_between().gap(4).children(details) : null,
+    !collapsed && details.length
+      ? h_flex().items_center().justify_between().gap(4).children(details)
+      : null,
   ].filter(Boolean);
 
   return v_flex().id(id).gap(4).children(children);
@@ -613,7 +707,8 @@ function providerGrip(cardKey, title, t, dragging, onStartDrag) {
 
 function providerCard(
   output, index, t, now, resetCreditState, onResetCreditMeasure, onCardMeasure, status,
-  cardKey, collapsed, summaryBelow, onToggleProviderCard, onSummaryMeasure, dragging, onStartDrag,
+  cardKey, collapsed, summaryBelow, onToggleProviderCard, onSummaryMeasure,
+  collapsedMetrics, onToggleMetric, dragging, onStartDrag,
 ) {
   const provider = providerKey(output);
   const title = providerTitle(provider) || "AI provider";
@@ -680,9 +775,24 @@ function providerCard(
     collapsed
       ? null
       : metrics.length
-        ? v_flex().gap(6).children(metrics.map((metric, metricIndex) =>
-          metricRow(metric, t, `metric-${provider}-${index}-${metricIndex}`, provider, now, weeklyCapacity, output)))
-        : div().text_size(10).text_color(t.dim).child("Tokscale returned no metrics for this account."),
+        ? v_flex().gap(6).children(metrics.map((metric, metricIndex) => {
+          const metricKey = metricCollapseKey(cardKey, metricIndex, metric);
+          const metricCollapsed = metricIsCollapsed(provider, metric, metricKey, collapsedMetrics);
+          return metricRow(
+            metric,
+            t,
+            `metric-${provider}-${index}-${metricIndex}`,
+            provider,
+            now,
+            weeklyCapacity,
+            output,
+            metricCollapsed,
+            (cx) => onToggleMetric(metricKey, cx, metricCollapsed),
+          );
+        }))
+        : div().text_size(10).text_color(t.dim).child(output.tokscaleFilteredAllMetrics
+          ? "All quota categories are hidden in settings."
+          : "Tokscale returned no metrics for this account."),
     !collapsed && output.credit_status?.unlimited
       ? div().text_size(10).text_color(t.accent).child("No plan limit reported")
       : null,
@@ -759,7 +869,9 @@ function providerCardList(cards, cardHeights, drag, scroll, t, renderCard, onUpd
     .child(Scrollbar.vertical(id).absolute().inset_0());
 }
 
-export function estimatedFullHeight(outputs, error, measuredCardHeights = {}, collapsedCards = {}) {
+export function estimatedFullHeight(
+  outputs, error, measuredCardHeights = {}, collapsedCards = {}, collapsedMetrics = {},
+) {
   const providerOccurrences = {};
   const cardHeights = outputs.map((output) => {
     const provider = providerKey(output);
@@ -775,7 +887,13 @@ export function estimatedFullHeight(outputs, error, measuredCardHeights = {}, co
     const metrics = Array.isArray(output.metrics) ? output.metrics : [];
     const rows = [15]; // provider title
     if (providerMetadata(output, provider)) rows.push(12);
-    if (metrics.length) rows.push(metrics.length * 42 + Math.max(0, metrics.length - 1) * 6);
+    if (metrics.length) {
+      const metricHeight = metrics.reduce((sum, metric, index) => {
+        const key = metricCollapseKey(cardKey, index, metric);
+        return sum + (metricIsCollapsed(provider, metric, key, collapsedMetrics) ? 15 : 42);
+      }, 0);
+      rows.push(metricHeight + Math.max(0, metrics.length - 1) * 6);
+    }
     else rows.push(12);
     if (output.credit_status?.unlimited) rows.push(12);
     if (provider === "codex" && output?.reset_credits?.available_count > 0) rows.push(20);
@@ -934,7 +1052,8 @@ export function fullPanel({
   t, now, outputs, loading, error, activeMode, updatedAt, width, canToggleMode, providerStatuses,
   updateState, onRefresh, onOpenSettings, onInstallUpdate, onDeferUpdate,
   onToggleMode, onSize, onCardMeasure, resetCreditLayouts, onResetCreditMeasure,
-  collapsedCards, collapsedSummaryWidths, onToggleProviderCard, onSummaryMeasure, emptyMessage,
+  collapsedCards, collapsedSummaryWidths, collapsedMetrics, onToggleProviderCard, onToggleMetric,
+  onSummaryMeasure, emptyMessage,
   cardHeights, drag, dragFocus, scroll, onStartDrag, onUpdateDrag, onCancelDrag,
 }) {
   const hasData = outputs.length > 0;
@@ -1078,6 +1197,8 @@ export function fullPanel({
             summaryBelow,
             onToggleProviderCard,
             onSummaryMeasure,
+            collapsedMetrics,
+            onToggleMetric,
             dragging,
             canDrag ? (event, cx) => onStartDrag(provider, event, cx) : null,
           );

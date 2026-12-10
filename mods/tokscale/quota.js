@@ -21,6 +21,34 @@ export function providerKey(output) {
   return String(output?.provider ?? "").trim().toLowerCase();
 }
 
+export function metricCategoryLabel(metric) {
+  return String(metric?.label ?? "").trim().replace(/\s+/g, " ");
+}
+
+export function metricCategoryKey(provider, metric) {
+  const label = metricCategoryLabel(metric);
+  if (!label) return null;
+  return JSON.stringify([
+    String(provider ?? "").trim().toLowerCase(),
+    label.toLowerCase(),
+  ]);
+}
+
+export function parseMetricCategoryKey(key) {
+  if (typeof key !== "string") return null;
+  try {
+    const value = JSON.parse(key);
+    if (Array.isArray(value) && value.length === 2
+        && typeof value[0] === "string" && value[0]
+        && typeof value[1] === "string" && value[1]) {
+      return { provider: value[0], label: value[1] };
+    }
+  } catch {
+    // Stale or malformed keys are ignored while valid filters remain usable.
+  }
+  return null;
+}
+
 export function providerCardKey(provider, occurrence) {
   return `${provider || "provider"}:${occurrence}`;
 }
@@ -348,7 +376,8 @@ function codexWeeklyCapacityStatus(info, t) {
   const roundedIndex = Number.isFinite(info.index) ? roundPoints(info.index) : Infinity;
   const indexText = Number.isFinite(info.index) ? `${formatFixedNumber(info.index)}×` : "∞×";
   const useMore = roundedIndex > CODEX_WEEKLY_USE_MORE_INDEX;
-  const slowDown = roundedIndex < 1;
+  const slowDown = info.weeklyRemaining <= 100 - CODEX_WEEKLY_MIN_USAGE_PERCENT
+    && roundedIndex < 1;
   if (!slowDown && !useMore) return null;
 
   const label = slowDown ? "Slow down" : `Use more · ${indexText}`;

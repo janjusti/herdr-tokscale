@@ -17,6 +17,9 @@ import {
   COUNTDOWN_SECONDS_THRESHOLD_MS,
   resetCountdownDeadlines,
   TARGETS,
+  metricCategoryKey,
+  metricCategoryLabel,
+  parseMetricCategoryKey,
   providerKey,
 } from "./quota.js";
 import {
@@ -89,6 +92,32 @@ function visibleProviderOutputs(outputs, visibility, openAgents) {
   if (visibility !== "agents") return outputs;
   const openProviders = providersWithOpenAgents(openAgents, outputs);
   return outputs.filter((output) => openProviders.has(providerKey(output)));
+}
+
+function hasNonMetricQuotaDetails(output) {
+  return Boolean(output.credit_status?.unlimited)
+    || Number(output?.reset_credits?.available_count) > 0
+    || output?.reset_credits?.credits?.some((credit) => credit?.status === "available");
+}
+
+function filterConfiguredOutputs(outputs, hiddenProviders = {}, hiddenCategories = {}) {
+  return outputs.flatMap((output) => {
+    const provider = providerKey(output);
+    if (hiddenProviders?.[provider] === true) return [];
+    if (!Array.isArray(output.metrics)) return [output];
+    const metrics = output.metrics.filter((metric) => {
+      const key = metricCategoryKey(provider, metric);
+      return !key || hiddenCategories?.[key] !== true;
+    });
+    if (metrics.length === output.metrics.length) return [output];
+    const allMetricsHidden = output.metrics.length > 0 && metrics.length === 0;
+    if (allMetricsHidden && !hasNonMetricQuotaDetails(output)) return [];
+    return [{
+      ...output,
+      metrics,
+      tokscaleFilteredAllMetrics: allMetricsHidden,
+    }];
+  });
 }
 
 function preferredProviderOrder(outputs, savedOrder) {
@@ -236,12 +265,65 @@ export default class Tokscale extends View {
   }
 
   openSettings() {
+    const saved = readTokscaleSettings().providers;
+    const providerOptions = new Set([
+      ...TARGETS,
+      ...this.outputs.map(providerKey).filter(Boolean),
+      ...Object.entries(saved.hiddenProviders ?? {})
+        .filter(([, hidden]) => hidden === true)
+        .map(([provider]) => provider),
+      ...Object.entries(saved.hiddenCategories ?? {})
+        .filter(([, hidden]) => hidden === true)
+        .map(([key]) => parseMetricCategoryKey(key)?.provider)
+        .filter(Boolean),
+    ]);
+    const categoryOptions = new Map();
+    for (const output of this.outputs) {
+      const provider = providerKey(output);
+      for (const metric of Array.isArray(output.metrics) ? output.metrics : []) {
+        const label = metricCategoryLabel(metric);
+        const key = metricCategoryKey(provider, metric);
+        if (key && !categoryOptions.has(key)) categoryOptions.set(key, { key, provider, label });
+      }
+    }
+    for (const [key, hidden] of Object.entries(saved.hiddenCategories ?? {})) {
+      if (hidden !== true || categoryOptions.has(key)) continue;
+      const parsed = parseMetricCategoryKey(key);
+      if (parsed) categoryOptions.set(key, { key, ...parsed });
+    }
     openOverlay({
       mod: installedTokscaleModName(layout()),
       kind: "dialog",
       width: 370,
-      props: { tokscaleSettings: true },
+      props: {
+        tokscaleSettings: true,
+        filterOptions: {
+          providers: [...providerOptions].sort(),
+          categories: [...categoryOptions.values()].sort((a, b) =>
+            `${a.provider}:${a.label}`.localeCompare(`${b.provider}:${b.label}`)),
+        },
+      },
     });
+  }
+
+  toggleHiddenProvider(provider, cx) {
+    const saved = readTokscaleSettings();
+    const providers = saved.providers ?? {};
+    const hiddenProviders = { ...(providers.hiddenProviders ?? {}) };
+    if (hiddenProviders[provider] === true) delete hiddenProviders[provider];
+    else hiddenProviders[provider] = true;
+    updateTokscaleSettings({ providers: { ...providers, hiddenProviders } });
+    cx.notify();
+  }
+
+  toggleHiddenCategory(key, cx) {
+    const saved = readTokscaleSettings();
+    const providers = saved.providers ?? {};
+    const hiddenCategories = { ...(providers.hiddenCategories ?? {}) };
+    if (hiddenCategories[key] === true) delete hiddenCategories[key];
+    else hiddenCategories[key] = true;
+    updateTokscaleSettings({ providers: { ...providers, hiddenCategories } });
+    cx.notify();
   }
 
   refreshProviderStatuses(cx) {
@@ -313,18 +395,27 @@ export default class Tokscale extends View {
     const node = findModNode(tree, installedTokscaleModName(tree));
     if (!node?.id) return;
     const savedSettings = readTokscaleSettings();
-    const outputs = savedSettings.providers.visibility === "agents"
-      ? visibleProviderOutputs(this.outputs, "agents", agents())
-      : this.outputs;
-    const showEmptyMessage = savedSettings.providers.visibility === "agents"
-      && this.outputs.length > 0 && outputs.length === 0;
+    const agentVisibleOutputs = visibleProviderOutputs(
+      this.outputs,
+      savedSettings.providers.visibility,
+      savedSettings.providers.visibility === "agents" ? agents() : [],
+    );
+    const outputs = filterConfiguredOutputs(
+      agentVisibleOutputs,
+      savedSettings.providers.hiddenProviders,
+      savedSettings.providers.hiddenCategories,
+    );
+    const showEmptyMessage = this.outputs.length > 0
+      && (savedSettings.providers.visibility === "agents" && agentVisibleOutputs.length === 0
+        || outputs.length === 0);
     const desiredHeight = mode === "full"
       ? estimatedFullHeight(
         outputs,
         this.error,
         this.fullCardHeights,
         savedSettings.providers.collapsedCards,
-      ) + FULL_PANEL_SIZE_BUFFER
+        savedSettings.providers.collapsedMetrics,
+      ) + FULL_PANEL_SIZE_BUFFER + (showEmptyMessage ? 36 : 0)
       : estimatedVerticalHeight(outputs, showEmptyMessage);
     const height = Math.max(node.min ?? 0, Math.ceil(desiredHeight));
     if (node.size?.px === height) return;
@@ -363,6 +454,19 @@ export default class Tokscale extends View {
     }
     updateTokscaleSettings({
       providers: { ...providers, collapsedCards },
+    });
+    cx.notify();
+  }
+
+  toggleMetricDetails(metricKey, cx, wasCollapsed) {
+    const saved = readTokscaleSettings();
+    const providers = saved.providers ?? {};
+    const collapsedMetrics = { ...(providers.collapsedMetrics ?? {}) };
+    const nextCollapsed = !wasCollapsed;
+    if (collapsedMetrics[metricKey] === nextCollapsed) return;
+    collapsedMetrics[metricKey] = nextCollapsed;
+    updateTokscaleSettings({
+      providers: { ...providers, collapsedMetrics },
     });
     cx.notify();
   }
@@ -500,9 +604,14 @@ export default class Tokscale extends View {
         updateState: readTokscaleUpdateState(),
         updateMode: readTokscaleUpdateMode(),
         providerVisibility: savedSettings.providers.visibility,
+        filterOptions: props()?.filterOptions,
+        hiddenProviders: savedSettings.providers.hiddenProviders,
+        hiddenCategories: savedSettings.providers.hiddenCategories,
         onSelectMode: (mode, cx) => this.setUpdateMode(mode, cx),
         onSelectProviderVisibility: (visibility, cx) =>
           this.setProviderVisibility(visibility, cx),
+        onToggleHiddenProvider: (provider, cx) => this.toggleHiddenProvider(provider, cx),
+        onToggleHiddenCategory: (key, cx) => this.toggleHiddenCategory(key, cx),
         onCheckUpdate: (cx) => this.checkUpdate(cx, true),
         onInstallUpdate: (cx) => this.installUpdate(cx),
         onDeferUpdate: (cx) => this.deferUpdate(cx),
@@ -516,14 +625,25 @@ export default class Tokscale extends View {
     const allOutputs = this.outputs ?? [];
     const savedSettings = readTokscaleSettings();
     const providerVisibility = savedSettings.providers.visibility;
-    const openAgents = providerVisibility === "agents" ? agents() : [];
-    const visibleOutputs = visibleProviderOutputs(allOutputs, providerVisibility, openAgents);
+    const agentVisibleOutputs = visibleProviderOutputs(
+      allOutputs,
+      providerVisibility,
+      providerVisibility === "agents" ? agents() : [],
+    );
+    const visibleOutputs = filterConfiguredOutputs(
+      agentVisibleOutputs,
+      savedSettings.providers.hiddenProviders,
+      savedSettings.providers.hiddenCategories,
+    );
     const order = preferredProviderOrder(allOutputs, savedSettings.providers.order);
     const ranks = new Map(order.map((key, index) => [key, index]));
     const outputs = [...visibleOutputs].sort((a, b) => ranks.get(providerKey(a)) - ranks.get(providerKey(b)));
-    const emptyMessage = providerVisibility === "agents" && allOutputs.length > 0 && outputs.length === 0
+    const emptyMessage = providerVisibility === "agents" && allOutputs.length > 0
+      && agentVisibleOutputs.length === 0
       ? "No providers with an open agent in Herdr."
-      : null;
+      : allOutputs.length > 0 && outputs.length === 0
+        ? "Nothing matches your permanent filters in Tokscale settings."
+        : null;
     this.updateState = readTokscaleUpdateState();
     this.updateMode = savedSettings.updates.mode;
     this.panelMode = savedSettings.panel.mode;
@@ -533,8 +653,11 @@ export default class Tokscale extends View {
     const verticalCompact = !compact && (outputs.length > 0 || Boolean(emptyMessage))
       && this.panelMode === "reduced";
     this.renderedMode = compact ? "horizontal" : verticalCompact ? "reduced" : "full";
-    const providerSignature = `${providerVisibility}:${visibleOutputs.map((output, index) =>
-      `${providerKey(output)}:${index}`).join(",")}`;
+    const providerSignature = JSON.stringify([
+      providerVisibility,
+      outputs.map((output) => [providerKey(output), (output.metrics ?? []).map((metric) =>
+        metricCategoryKey(providerKey(output), metric))]),
+    ]);
     if (this.lastProviderVisibilitySignature !== null
         && this.lastProviderVisibilitySignature !== providerSignature) {
       cx.timer.after(1, (cx) => this.resizePanelForMode(readTokscaleSettings().panel.mode));
@@ -588,11 +711,14 @@ export default class Tokscale extends View {
         }
       },
       collapsedCards: savedSettings.providers.collapsedCards,
+      collapsedMetrics: savedSettings.providers.collapsedMetrics,
       collapsedSummaryWidths: this.collapsedSummaryWidths,
       onResetCreditMeasure: (rowKey, kind, key, width, cx) =>
         this.recordResetCreditMeasure(rowKey, kind, key, width, cx),
       onToggleProviderCard: (cardKey, cx, wasCollapsed) =>
         this.toggleProviderCard(cardKey, cx, wasCollapsed),
+      onToggleMetric: (metricKey, cx, wasCollapsed) =>
+        this.toggleMetricDetails(metricKey, cx, wasCollapsed),
       onSummaryMeasure: (cardKey, width, cx) =>
         this.recordCollapsedSummaryMeasure(cardKey, width, cx),
     });

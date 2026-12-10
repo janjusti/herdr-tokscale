@@ -310,7 +310,7 @@ function exhaustionEstimate(metric, provider, used, remaining, duration, timeLef
   };
 }
 
-export function codexWeeklyCapacityInfo(metrics, now) {
+export function codexWeeklyCapacityInfo(metrics, now, resetCredits = []) {
   const weeklyMetric = metrics.find((metric) => /weekly|week/i.test(String(metric?.label ?? "")));
   const fiveHourMetric = metrics.find((metric) => {
     const resetDate = parsedDate(metric?.resets_at);
@@ -330,6 +330,13 @@ export function codexWeeklyCapacityInfo(metrics, now) {
   const fiveHourDuration = windowDurationMs(fiveHourMetric, "codex", fiveHourReset);
   const weeklyTimeLeft = weeklyReset.getTime() - now;
   const fiveHourTimeLeft = fiveHourReset.getTime() - now;
+  const expiringReset = (Array.isArray(resetCredits) ? resetCredits : [])
+    .filter((credit) => credit?.status === "available")
+    .map((credit) => parsedDate(credit?.expires_at))
+    .filter((date) => date && date.getTime() > now && date.getTime() < weeklyReset.getTime())
+    .sort((a, b) => a.getTime() - b.getTime())[0] ?? null;
+  const capacityDeadline = expiringReset ?? weeklyReset;
+  const capacityTimeLeft = capacityDeadline.getTime() - now;
   if (!weeklyDuration || !fiveHourDuration || weeklyDuration < fiveHourDuration
     || weeklyTimeLeft <= 0 || weeklyTimeLeft > weeklyDuration
     || fiveHourTimeLeft <= 0 || fiveHourTimeLeft > fiveHourDuration) return null;
@@ -344,8 +351,8 @@ export function codexWeeklyCapacityInfo(metrics, now) {
     ((weeklyDuration - weeklyTimeLeft) / weeklyDuration) * 100));
   const capacityRatio = weeklyDuration / fiveHourDuration;
   const weeklyCyclesNeeded = (weeklyRemaining / 100) * capacityRatio;
-  const futureResets = weeklyTimeLeft > fiveHourTimeLeft
-    ? Math.floor((weeklyTimeLeft - fiveHourTimeLeft - 1) / fiveHourDuration) + 1
+  const futureResets = capacityTimeLeft > fiveHourTimeLeft
+    ? Math.floor((capacityTimeLeft - fiveHourTimeLeft - 1) / fiveHourDuration) + 1
     : 0;
   const fiveHourCapacityAvailable = (fiveHourRemaining / 100) + futureResets;
   const index = fiveHourCapacityAvailable > 0
@@ -362,6 +369,9 @@ export function codexWeeklyCapacityInfo(metrics, now) {
     weeklyCyclesNeeded,
     fiveHourCapacityAvailable,
     futureResets,
+    capacityDeadline: capacityDeadline.getTime(),
+    capacityDeadlineLabel: expiringReset ? "available reset expires" : "weekly quota resets",
+    capacityTimeLeft,
   };
 }
 
@@ -385,14 +395,22 @@ function codexWeeklyCapacityStatus(info, t) {
     ? t.blocked
     : (t.ansi4 ?? t.accent);
   const estimate = slowDown
-    ? "Using all remaining 5h capacity could exhaust the weekly quota before reset; slow down if you want it to last."
-    : "The remaining weekly quota may exceed projected 5h capacity; use more if you want to spend it before reset.";
+    ? "Using all remaining 5h capacity could exhaust the weekly quota before the next reset; slow down if you want it to last."
+    : "The remaining weekly quota may exceed projected 5h capacity before the next reset; use more if you want to spend it by then.";
+  const deadline = `${info.capacityDeadlineLabel} in ${durationText(info.capacityTimeLeft)} (${fullDateTime(info.capacityDeadline)})`;
   const tooltip = [
-    `Index ${indexText} · weekly remaining ÷ 5h capacity`,
-    `${formatFixedNumber(info.weeklyCyclesNeeded)} cycles needed · ${formatFixedNumber(info.fiveHourCapacityAvailable)} available before reset`,
+    `Index ${indexText} · weekly remaining ÷ 5h capacity through the next reset`,
+    `${formatFixedNumber(info.weeklyCyclesNeeded)} cycles needed · ${formatFixedNumber(info.fiveHourCapacityAvailable)} available before ${deadline}`,
     estimate,
   ].join("\n");
-  return { label, color, tooltip };
+  return {
+    label,
+    labelPrefix: useMore ? "Use more ·" : label,
+    indexText: useMore ? indexText : null,
+    highlightIndex: useMore && info.capacityDeadlineLabel === "available reset expires",
+    color,
+    tooltip,
+  };
 }
 
 function trendInfo(metric, provider, remaining, now, t, daily) {

@@ -392,6 +392,19 @@ function metricIsCollapsed(provider, metric, key, collapsedMetrics = {}) {
     : metricCollapsedByDefault(provider, metric);
 }
 
+function weeklyStatusView(status, t) {
+  if (!status.highlightIndex) {
+    return div().text_size(9).text_color(status.color).tooltip(status.tooltip)
+      .child(status.label);
+  }
+  return h_flex().items_center().gap(3).tooltip(status.tooltip)
+    .children([
+      div().text_size(9).text_color(status.color).child(status.labelPrefix),
+      div().flex_none().px(4).p(2).rounded(4).bg(t.raised).border(1).border_color(t.blocked)
+        .text_size(9).font_semibold().text_color(t.blocked).child(status.indexText),
+    ]);
+}
+
 function metricRow(metric, t, id, provider, now, weeklyCapacity, output, collapsed, onToggle) {
   const facts = metricFacts(metric, provider, now, t, weeklyCapacity);
   const quotaLabel = metricDisplayLabel(provider, output, facts.quotaLabel);
@@ -408,8 +421,7 @@ function metricRow(metric, t, id, provider, now, weeklyCapacity, output, collaps
         .child(facts.paceLabel)
       : null,
     facts.weeklyStatus
-      ? div().text_size(9).text_color(facts.weeklyStatus.color).tooltip(facts.weeklyStatus.tooltip)
-        .child(facts.weeklyStatus.label)
+      ? weeklyStatusView(facts.weeklyStatus, t)
       : facts.showTrend
       ? div().text_size(9).text_color(facts.trend.color).tooltip(facts.trend.tooltip)
         .child(facts.trend.label)
@@ -480,7 +492,9 @@ function compactProvider(output, index, t, now, showFullName, status) {
   const provider = providerKey(output);
   const name = providerTitle(provider);
   const metrics = Array.isArray(output.metrics) ? output.metrics : [];
-  const weeklyCapacity = provider === "codex" ? codexWeeklyCapacityInfo(metrics, now) : null;
+  const weeklyCapacity = provider === "codex"
+    ? codexWeeklyCapacityInfo(metrics, now, output?.reset_credits?.credits)
+    : null;
   const resetCredits = listedResetCredits(output);
   const availableCount = Math.max(resetCredits.length, Number(output?.reset_credits?.available_count) || 0);
   const resetDetails = resetCredits.slice(0, 2).map((credit) => {
@@ -666,7 +680,9 @@ function estimateTextWidth(text, size) {
 
 function estimateCollapsedProviderSummaryWidth(output, provider, t, now) {
   const metrics = Array.isArray(output.metrics) ? output.metrics : [];
-  const weeklyCapacity = provider === "codex" ? codexWeeklyCapacityInfo(metrics, now) : null;
+  const weeklyCapacity = provider === "codex"
+    ? codexWeeklyCapacityInfo(metrics, now, output?.reset_credits?.credits)
+    : null;
   const itemWidths = metrics.slice(0, 3).map((metric) => {
     const facts = metricFacts(metric, provider, now, t, weeklyCapacity);
     return estimateTextWidth(compactMetricLabel(provider, facts.quotaLabel, output), 8)
@@ -713,7 +729,9 @@ function providerCard(
   const provider = providerKey(output);
   const title = providerTitle(provider) || "AI provider";
   const metrics = Array.isArray(output.metrics) ? output.metrics : [];
-  const weeklyCapacity = provider === "codex" ? codexWeeklyCapacityInfo(metrics, now) : null;
+  const weeklyCapacity = provider === "codex"
+    ? codexWeeklyCapacityInfo(metrics, now, output?.reset_credits?.credits)
+    : null;
   const metadata = providerMetadata(output, provider);
   const toggleLabel = collapsed
     ? `Click anywhere on this card to expand ${title} quotas`
@@ -964,7 +982,9 @@ export function verticalPanel({
   const compactRows = outputs.flatMap((output, outputIndex) => {
     const provider = providerKey(output);
     const metrics = Array.isArray(output.metrics) ? output.metrics : [];
-    const weeklyCapacity = provider === "codex" ? codexWeeklyCapacityInfo(metrics, now) : null;
+    const weeklyCapacity = provider === "codex"
+      ? codexWeeklyCapacityInfo(metrics, now, output?.reset_credits?.credits)
+      : null;
     const statusMark = providerStatusMark(providerStatuses[provider], t, now, `reduced-${outputIndex}`);
     return metrics.length
       ? metrics.map((metric, metricIndex) => verticalMetricRow(

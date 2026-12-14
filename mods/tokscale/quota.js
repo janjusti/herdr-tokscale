@@ -149,6 +149,20 @@ export function elapsedText(value, now) {
   return hours > 0 ? `${hours}h ${minutes}m` : `${minutes}m`;
 }
 
+export function elapsedDurationText(value, now) {
+  const date = parsedDate(value);
+  if (!date) return null;
+  const elapsedMinutes = Math.max(0, Math.floor((now - date.getTime()) / MINUTE_MS));
+  const days = Math.floor(elapsedMinutes / (24 * 60));
+  const hours = Math.floor((elapsedMinutes % (24 * 60)) / 60);
+  const minutes = elapsedMinutes % 60;
+  return [
+    days > 0 ? `${days}d` : null,
+    hours > 0 ? `${hours}h` : null,
+    minutes > 0 || (days === 0 && hours === 0) ? `${minutes}m` : null,
+  ].filter(Boolean).join("");
+}
+
 function durationText(value) {
   if (!Number.isFinite(value) || value < 0) return null;
   if (value > DURATION_DETAIL_LIMIT_MS) {

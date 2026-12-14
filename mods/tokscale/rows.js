@@ -3,6 +3,7 @@ import { h_flex, Scrollbar, v_flex } from "gpui-base";
 import {
   accountName,
   codexWeeklyCapacityInfo,
+  elapsedDurationText,
   elapsedText,
   fullDateTime,
   metricFacts,
@@ -25,6 +26,7 @@ const PROVIDER_CARD_GAP = 6;
 const PROVIDER_GRIP_INSET = 18;
 const PROVIDER_SLIDE = { duration: 160, easing: "ease-out" };
 const QUOTA_POLLING_TOOLTIP = "Tokscale checks quotas more often while an agent is working.";
+const COMPACT_HEADER_WIDTH = 280;
 
 function providerTitle(provider) {
   const knownTitles = {
@@ -92,25 +94,48 @@ function compactMetricLabel(provider, label, output) {
   return label.slice(0, 2);
 }
 
-function providerStatusMark(status, t, now, id) {
+function providerStatusMark(status, t, now, id, provider, onOpenStatus, compact = false) {
   if (!status) return null;
   const unavailable = status.kind === "unavailable";
+  const incident = status.kind === "incident";
   const phase = status.phase?.toLowerCase() === "monitoring" ? "Monitoring recovery" : status.phase;
   const label = unavailable ? `${status.service} status feed unavailable` : `${status.service} · ${phase}`;
   const date = unavailable ? status.checkedAt : status.publishedAt;
+  const elapsed = incident ? elapsedDurationText(status.publishedAt, now) : null;
+  const elapsedForTooltip = unavailable ? elapsedText(date, now) : elapsed ?? elapsedText(date, now);
   const detail = unavailable ? status.error : status.detail;
   const tooltip = [
     label,
     status.title,
     detail?.length > 240 ? `${detail.slice(0, 237).trimEnd()}…` : detail,
-    `${unavailable ? "Last attempt" : "Feed entry"} · ${elapsedText(date, now)} ago (${fullDateTime(date)})`,
+    `${unavailable ? "Last attempt" : "Feed entry"} · ${elapsedForTooltip} ago (${fullDateTime(date)})`,
+    incident && onOpenStatus ? "Click to open the service status page" : null,
   ].filter(Boolean).join("\n");
 
-  return div().id(`provider-status-${id}`).w(14).h(14).flex_none()
+  const mark = div().id(`provider-status-${id}`).w(14).h(14).flex_none()
     .flex().items_center().justify_center().font_semibold()
+    .when(incident && onOpenStatus, (el) => el.cursor_pointer())
     .when(unavailable, (el) => el.rounded(7).border(1).border_color(t.muted))
     .text_size(unavailable ? 9 : 12).text_color(unavailable ? t.muted : t.ansi3 ?? t.accent)
-    .accessibility_label(label).tooltip(tooltip).child(unavailable ? "?" : "⚠︎");
+    .accessibility_label(incident && onOpenStatus ? `${label}; open status page` : label)
+    .child(unavailable ? "?" : "⚠︎");
+  if (!incident) return mark.tooltip(tooltip);
+
+  return h_flex().id(`provider-status-group-${id}`).flex_none().items_center()
+    .gap(compact ? 1 : 3).tooltip(tooltip)
+    .accessibility_label(incident && onOpenStatus ? `${label}; open status page` : label)
+    .when(onOpenStatus, (el) => el.cursor_pointer().rounded(4)
+      .hover((style) => style.bg(t.hover))
+      .on_click((_event, cx) => {
+        cx.stop_propagation();
+        onOpenStatus(provider);
+      }))
+    .children([
+      mark,
+      div().id(`provider-status-age-${id}`).flex_none().font_semibold()
+        .text_size(compact ? 7 : 9).text_color(t.ansi3 ?? t.accent)
+        .child(elapsed ?? "—"),
+    ]);
 }
 
 function toolbarButton({ id, label, icon, tooltip, t, compact, loading = false, color, onClick }) {
@@ -488,9 +513,10 @@ function compactMetricRow(metric, index, provider, t, now, weeklyCapacity, outpu
     ]);
 }
 
-function compactProvider(output, index, t, now, showFullName, status) {
+function compactProvider(output, index, t, now, showFullName, status, onOpenStatus) {
   const provider = providerKey(output);
   const name = providerTitle(provider);
+  const incidentStatus = status?.kind === "incident";
   const metrics = Array.isArray(output.metrics) ? output.metrics : [];
   const weeklyCapacity = provider === "codex"
     ? codexWeeklyCapacityInfo(metrics, now, output?.reset_credits?.credits)
@@ -506,6 +532,7 @@ function compactProvider(output, index, t, now, showFullName, status) {
   if (availableCount > 2) resetDetails.push(`+${availableCount - 2} resets available`);
   const soonCredit = resetCredits.find((credit) => resetCreditCountdown(credit.expires_at, now));
   const soonCountdown = soonCredit ? resetCreditCountdown(soonCredit.expires_at, now) : null;
+  const statusMark = providerStatusMark(status, t, now, `rail-${index}`, provider, onOpenStatus, true);
   const tooltip = [
     `${name}${output.plan ? ` · ${output.plan}` : ""}`,
     availableCount ? `${availableCount} resets available` : null,
@@ -517,8 +544,11 @@ function compactProvider(output, index, t, now, showFullName, status) {
       h_flex().w(36).items_center().justify_center().gap(2).children([
         div().truncate().text_center().text_size(9).font_semibold().text_color(t.foreground)
           .child(showFullName && !status && name.length <= 6 ? name : providerShortTitle(provider)),
-        providerStatusMark(status, t, now, `rail-${index}`),
+        incidentStatus ? null : statusMark,
       ].filter(Boolean)),
+      incidentStatus
+        ? h_flex().w(36).items_center().justify_center().child(statusMark)
+        : null,
       soonCountdown
         ? div().w(36).text_center().text_size(8).font_semibold().text_color(t.blocked)
           .tooltip(`Available reset expires in ${soonCountdown} · ${fullDateTime(soonCredit.expires_at)}`)
@@ -722,7 +752,7 @@ function providerGrip(cardKey, title, t, dragging, onStartDrag) {
 }
 
 function providerCard(
-  output, index, t, now, resetCreditState, onResetCreditMeasure, onCardMeasure, status,
+  output, index, t, now, resetCreditState, onResetCreditMeasure, onCardMeasure, status, onOpenStatus,
   cardKey, collapsed, summaryBelow, onToggleProviderCard, onSummaryMeasure,
   collapsedMetrics, onToggleMetric, dragging, onStartDrag,
 ) {
@@ -748,7 +778,7 @@ function providerCard(
         .tooltip(title).child(title),
     ]);
   const cardActions = h_flex().flex_none().items_center().gap(3).children([
-    providerStatusMark(status, t, now, `card-${index}`),
+    providerStatusMark(status, t, now, `card-${index}`, provider, onOpenStatus),
     div().id(`provider-card-toggle-${cardKey}`).w(20).h(20).flex_none()
       .flex().items_center().justify_center().rounded(4)
       .text_size(12).text_color(t.muted).cursor_pointer().hover((style) => style.bg(t.hover))
@@ -931,7 +961,10 @@ export function estimatedVerticalHeight(outputs, showEmptyMessage = false) {
   return 12 + 4 + 20 + visibleRows * 14 + Math.max(0, visibleRows - 1) * 2;
 }
 
-function verticalMetricRow(metric, provider, index, t, now, output, weeklyCapacity, statusMark) {
+function verticalMetricRow(
+  metric, provider, index, t, now, output, weeklyCapacity, statusMark,
+  incidentStatus = false, compactStatus = false,
+) {
   const facts = metricFacts(metric, provider, now, t, weeklyCapacity);
   const name = providerTitle(provider);
   const account = providerMetadata(output, provider);
@@ -944,11 +977,12 @@ function verticalMetricRow(metric, provider, index, t, now, output, weeklyCapaci
     facts.showTrend && facts.trend?.exhaustion ? facts.trend.tooltip : null,
     facts.weeklyStatus ? `${facts.weeklyStatus.label}: ${facts.weeklyStatus.tooltip}` : null,
   ].filter(Boolean).join("\n");
+  const providerLabelWidth = incidentStatus ? (compactStatus ? 48 : 64) : 88;
 
   return h_flex().id(`vertical-metric-${provider}-${index}`).h(14).items_center().gap(6)
     .tooltip(tooltip)
     .children([
-      div().w(88).truncate().text_size(9).text_color(t.muted)
+      div().w(providerLabelWidth).truncate().text_size(9).text_color(t.muted)
         .child(`${name} · ${quotaLabel}`),
       div().flex_1().h(3).rounded(2).bg(facts.spent ? EXHAUSTED_BAR : t.raised)
         .when(!facts.spent, (el) => el.child(div().w(`${facts.value}%`).h(3).rounded(2).bg(facts.color))),
@@ -964,14 +998,17 @@ function verticalUnavailableRow(output, index, t, statusMark) {
   return h_flex().id(`vertical-unavailable-${provider}-${index}`).h(14).items_center().justify_between()
     .text_size(9).text_color(t.dim)
     .tooltip(`${name}: Tokscale returned no metrics for this account.`)
-    .children([div().child(`${name} · no data`), statusMark].filter(Boolean));
+    .children([
+      div().flex_1().min_w(0).truncate().child(`${name} · no data`),
+      statusMark,
+    ].filter(Boolean));
 }
 
 export function verticalPanel({
   t, now, outputs, loading, error, activeMode, updatedAt, width, canToggleMode, providerStatuses,
-  updateState, onRefresh, onOpenSettings, onToggleMode, onSize, emptyMessage,
+  updateState, onRefresh, onOpenSettings, onOpenStatus, onToggleMode, onSize, emptyMessage,
 }) {
-  const compactActions = width < 360;
+  const compactActions = width < COMPACT_HEADER_WIDTH;
   const statusTooltip = error
     ? `Failed to query Tokscale: ${error}`
     : activeMode
@@ -982,14 +1019,20 @@ export function verticalPanel({
   const compactRows = outputs.flatMap((output, outputIndex) => {
     const provider = providerKey(output);
     const metrics = Array.isArray(output.metrics) ? output.metrics : [];
+    const status = providerStatuses[provider];
+    const incidentStatus = status?.kind === "incident";
     const weeklyCapacity = provider === "codex"
       ? codexWeeklyCapacityInfo(metrics, now, output?.reset_credits?.credits)
       : null;
-    const statusMark = providerStatusMark(providerStatuses[provider], t, now, `reduced-${outputIndex}`);
+    const statusMark = providerStatusMark(
+      status, t, now, `reduced-${outputIndex}`, provider, onOpenStatus, width < 190,
+    );
     return metrics.length
       ? metrics.map((metric, metricIndex) => verticalMetricRow(
         metric, provider, `${outputIndex}-${metricIndex}`, t, now, output, weeklyCapacity,
         metricIndex === 0 ? statusMark : null,
+        incidentStatus,
+        width < 190,
       ))
       : [verticalUnavailableRow(output, outputIndex, t, statusMark)];
   });
@@ -1035,7 +1078,7 @@ export function verticalPanel({
 
 export function compactPanel({
   t, now, outputs, loading, error, activeMode, updatedAt, showFullProviderName, providerStatuses,
-  updateState, onRefresh, onOpenSettings, emptyMessage,
+  updateState, onRefresh, onOpenSettings, onOpenStatus, emptyMessage,
 }) {
   const hasData = outputs.length > 0;
   const statusTooltip = activeMode
@@ -1045,7 +1088,10 @@ export function compactPanel({
     ? v_flex().id("tokscale-compact-list").flex_1().min_h(0).w(36).items_center()
       .gap(8).overflow_y_scrollbar()
       .children(outputs.map((output, index) =>
-        compactProvider(output, index, t, now, showFullProviderName, providerStatuses[providerKey(output)])))
+        compactProvider(
+          output, index, t, now, showFullProviderName,
+          providerStatuses[providerKey(output)], onOpenStatus,
+        )))
     : div().id("tokscale-compact-empty").w(28).h(24).flex().items_center().justify_center()
       .text_size(12).text_color(error ? t.blocked : t.muted)
       .tooltip(error ?? emptyMessage ?? "Tokscale has not returned quotas yet")
@@ -1070,14 +1116,14 @@ export function compactPanel({
 
 export function fullPanel({
   t, now, outputs, loading, error, activeMode, updatedAt, width, canToggleMode, providerStatuses,
-  updateState, onRefresh, onOpenSettings, onInstallUpdate, onDeferUpdate,
+  updateState, onRefresh, onOpenSettings, onOpenStatus, onInstallUpdate, onDeferUpdate,
   onToggleMode, onSize, onCardMeasure, resetCreditLayouts, onResetCreditMeasure,
   collapsedCards, collapsedSummaryWidths, collapsedMetrics, onToggleProviderCard, onToggleMetric,
   onSummaryMeasure, emptyMessage,
   cardHeights, drag, dragFocus, scroll, onStartDrag, onUpdateDrag, onCancelDrag,
 }) {
   const hasData = outputs.length > 0;
-  const compactHeader = width < 360;
+  const compactHeader = width < COMPACT_HEADER_WIDTH;
   const status = activeMode
     ? "Quota polling"
     : error
@@ -1212,6 +1258,7 @@ export function fullPanel({
             (kind, key, width, cx) => onResetCreditMeasure(rowKey, kind, key, width, cx),
             onCardMeasure,
             providerStatuses?.[provider],
+            onOpenStatus,
             cardKey,
             collapsed,
             summaryBelow,

@@ -30,7 +30,7 @@ import {
   updateSettingsPanel,
   verticalPanel,
 } from "./rows.js";
-import { pollProviderStatus, STATUS_PROVIDERS } from "./status.js";
+import { pollProviderStatus, providerStatusPage, STATUS_PROVIDERS } from "./status.js";
 import {
   checkTokscaleUpdate,
   beginTokscaleUpdateCheck,
@@ -324,6 +324,23 @@ export default class Tokscale extends View {
     else hiddenCategories[key] = true;
     updateTokscaleSettings({ providers: { ...providers, hiddenCategories } });
     cx.notify();
+  }
+
+  openProviderStatus(provider) {
+    const url = providerStatusPage(provider);
+    const platform = window()?.platform;
+    const launcher = platform === "macos"
+      ? ["open", [url]]
+      : platform === "windows"
+        ? ["cmd.exe", ["/c", "start", "", url]]
+        : platform === "linux"
+          ? ["xdg-open", [url]]
+          : null;
+    if (!url || !launcher) return;
+
+    exec(launcher[0], launcher[1]).then((result) => {
+      if (result.code !== 0) console.error(`Could not open provider status page: ${result.stderr}`);
+    }).catch((error) => console.error(`Could not open provider status page: ${error}`));
   }
 
   refreshProviderStatuses(cx) {
@@ -677,6 +694,7 @@ export default class Tokscale extends View {
       activeMode: this.refreshInterval === ACTIVE_REFRESH_MS,
       updatedAt: this.updatedAt,
       providerStatuses: this.providerStatuses,
+      onOpenStatus: (provider) => this.openProviderStatus(provider),
       updateState: this.updateState,
       updateMode: this.updateMode,
       canToggleMode: allOutputs.length > 0 && Boolean(findModNode(tree, installedTokscaleModName(tree))?.id),

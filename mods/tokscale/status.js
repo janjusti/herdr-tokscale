@@ -1,8 +1,20 @@
 const FEEDS = {
-  codex: { url: "https://status.openai.com/feed.rss", service: "Codex CLI" },
-  cursor: { url: "https://status.x.ai/feed.xml", service: "Grok Build and Cursor CLI" },
+  codex: {
+    url: "https://status.openai.com/feed.rss",
+    statusPage: "https://status.openai.com/",
+    service: "Codex CLI",
+  },
+  cursor: {
+    url: "https://status.x.ai/feed.xml",
+    statusPage: "https://status.x.ai/",
+    service: "Grok Build and Cursor CLI",
+  },
 };
 export const STATUS_PROVIDERS = Object.keys(FEEDS);
+
+export function providerStatusPage(provider) {
+  return FEEDS[provider]?.statusPage ?? null;
+}
 
 const POLL_INTERVAL_MS = 5 * 60 * 1000;
 const MAX_RETRY_MS = 60 * 60 * 1000;

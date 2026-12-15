@@ -1,19 +1,29 @@
+const STATUS_PAGES = {
+  codex: "https://status.openai.com/",
+  cursor: "https://status.x.ai/",
+  grok: "https://status.x.ai/",
+  antigravity: "https://status.cloud.google.com/products/hZpxrZf6wIdajCN6y30V/history",
+};
+
 const FEEDS = {
   codex: {
     url: "https://status.openai.com/feed.rss",
-    statusPage: "https://status.openai.com/",
     service: "Codex CLI",
   },
   cursor: {
     url: "https://status.x.ai/feed.xml",
-    statusPage: "https://status.x.ai/",
     service: "Grok Build and Cursor CLI",
+  },
+  antigravity: {
+    url: "https://status.cloud.google.com/incidents.json",
+    service: "Google Antigravity",
+    productId: "hZpxrZf6wIdajCN6y30V",
   },
 };
 export const STATUS_PROVIDERS = Object.keys(FEEDS);
 
 export function providerStatusPage(provider) {
-  return FEEDS[provider]?.statusPage ?? null;
+  return STATUS_PAGES[provider] ?? null;
 }
 
 const POLL_INTERVAL_MS = 5 * 60 * 1000;
@@ -95,7 +105,72 @@ function grokIncident(item) {
   return { phase: latest ? plainText(latest[1]) : "Active", detail: latest ? plainText(latest[2]) : "" };
 }
 
+function plainMarkdown(text) {
+  return plainText(String(text ?? "")
+    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, "$1")
+    .replace(/[*_`#>]+/g, " "));
+}
+
+function googleCloudPhase(status) {
+  const normalized = String(status ?? "").trim().toUpperCase();
+  if (normalized === "SERVICE_OUTAGE") return "Service outage";
+  if (normalized === "SERVICE_DISRUPTION") return "Service disruption";
+  if (normalized === "SERVICE_INFORMATION") return "Service information";
+  if (!normalized) return "Active";
+  return normalized.toLowerCase().replace(/_/g, " ")
+    .replace(/^\w/, (letter) => letter.toUpperCase());
+}
+
+function googleCloudIncident(provider, item) {
+  if (!item || typeof item !== "object") throw new Error("Invalid Google Cloud status response.");
+  const { productId, service } = FEEDS[provider];
+  const products = Array.isArray(item.affected_products) ? item.affected_products : [];
+  const matchesProduct = products.some((product) =>
+    product?.id === productId || /\bantigravity\b/i.test(String(product?.current_title ?? product?.title ?? "")))
+    || /\bantigravity\b/i.test(String(item.service_name ?? ""));
+  if (!matchesProduct) return null;
+
+  if (String(item.end ?? "").trim()) return null;
+  const rawStatus = String(item.most_recent_update?.status ?? item.status_impact ?? "").trim().toUpperCase();
+  if (rawStatus === "AVAILABLE") return null;
+
+  const publishedAt = Date.parse(item.begin ?? item.created ?? item.most_recent_update?.when ?? "");
+  if (!Number.isFinite(publishedAt)) {
+    throw new Error("Google Cloud status item is missing its timestamp.");
+  }
+
+  const update = item.most_recent_update ?? (Array.isArray(item.updates) ? item.updates[0] : null);
+  return {
+    kind: "incident",
+    service,
+    title: String(item.external_desc ?? "").trim() || `${service} incident`,
+    publishedAt,
+    phase: googleCloudPhase(rawStatus),
+    detail: plainMarkdown(update?.text ?? ""),
+  };
+}
+
+function googleCloudIncidents(provider, body) {
+  let items;
+  try {
+    items = JSON.parse(body);
+  } catch {
+    throw new Error("Invalid Google Cloud status response.");
+  }
+  if (!Array.isArray(items)) throw new Error("Invalid Google Cloud status response.");
+
+  let incident = null;
+  for (const item of items) {
+    const result = googleCloudIncident(provider, item);
+    if (result && (!incident || result.publishedAt > incident.publishedAt)) {
+      incident = result;
+    }
+  }
+  return incident;
+}
+
 export function activeIncident(provider, xml) {
+  if (provider === "antigravity") return googleCloudIncidents(provider, xml);
   const classify = provider === "codex" ? codexIncident : grokIncident;
   let incident = null;
   for (const item of readItems(xml)) {

@@ -324,11 +324,11 @@ function exhaustionEstimate(metric, provider, used, remaining, duration, timeLef
   };
 }
 
-export function codexWeeklyCapacityInfo(metrics, now, resetCredits = []) {
+export function weeklyCapacityInfo(metrics, provider = "codex", now, resetCredits = []) {
   const weeklyMetric = metrics.find((metric) => /weekly|week/i.test(String(metric?.label ?? "")));
   const fiveHourMetric = metrics.find((metric) => {
     const resetDate = parsedDate(metric?.resets_at);
-    const duration = windowDurationMs(metric, "codex", resetDate);
+    const duration = windowDurationMs(metric, provider, resetDate);
     return duration !== null && duration > 0 && duration < DAY_MS;
   });
   if (!weeklyMetric || !fiveHourMetric) return null;
@@ -340,8 +340,8 @@ export function codexWeeklyCapacityInfo(metrics, now, resetCredits = []) {
   if (!Number.isFinite(weeklyRemainingRaw) || !Number.isFinite(fiveHourRemainingRaw)
     || !weeklyReset || !fiveHourReset) return null;
 
-  const weeklyDuration = windowDurationMs(weeklyMetric, "codex", weeklyReset);
-  const fiveHourDuration = windowDurationMs(fiveHourMetric, "codex", fiveHourReset);
+  const weeklyDuration = windowDurationMs(weeklyMetric, provider, weeklyReset);
+  const fiveHourDuration = windowDurationMs(fiveHourMetric, provider, fiveHourReset);
   const weeklyTimeLeft = weeklyReset.getTime() - now;
   const fiveHourTimeLeft = fiveHourReset.getTime() - now;
   const expiringReset = (Array.isArray(resetCredits) ? resetCredits : [])
@@ -389,7 +389,7 @@ export function codexWeeklyCapacityInfo(metrics, now, resetCredits = []) {
   };
 }
 
-function codexWeeklyCapacityStatus(info, t) {
+function weeklyCapacityStatus(info, t) {
   if (!info) {
     return {
       label: "Index unavailable",
@@ -482,17 +482,20 @@ export function metricFacts(metric, provider, now, t, weeklyCapacity) {
   const highlightBefore = resetHighlightThreshold(metric, provider);
   const daily = validPercent ? dailyPaceInfo(metric, provider, value, now) : null;
   const trend = validPercent ? trendInfo(metric, provider, value, now, t, daily) : null;
-  const isCodexWeekly = provider === "codex" && /weekly|week/i.test(quotaLabel);
+  const isWeeklyMetric = /weekly|week/i.test(quotaLabel);
+  const isCodexWeekly = provider === "codex" && isWeeklyMetric;
+  const usesWeeklyCapacity = isCodexWeekly
+    || (provider === "antigravity" && isWeeklyMetric && Boolean(weeklyCapacity));
   const weeklyStatusReady = weeklyCapacity
     ? (weeklyCapacity.weeklyTimeProgress >= CODEX_WEEKLY_MIN_PROGRESS_PERCENT
       || weeklyCapacity.weeklyUsed >= CODEX_WEEKLY_MIN_USAGE_PERCENT)
     : value < 100 - CODEX_WEEKLY_MIN_USAGE_PERCENT;
-  const hideCodexWeeklyDetails = isCodexWeekly
+  const hideWeeklyDetails = usesWeeklyCapacity
     && (!validPercent || !weeklyStatusReady);
   const hideUsageMessages = validPercent && value > 99;
-  const showTrend = !hideCodexWeeklyDetails && !hideUsageMessages && Boolean(trend)
+  const showTrend = !hideWeeklyDetails && !hideUsageMessages && Boolean(trend)
     && roundPoints(trend.headroomDifference) <= 3;
-  const showPace = !hideCodexWeeklyDetails && !hideUsageMessages && Boolean(daily)
+  const showPace = !hideWeeklyDetails && !hideUsageMessages && Boolean(daily)
     && Number.isFinite(daily.delta)
     && roundPoints(daily.delta) <= DAILY_PACE_HIDE_ABOVE_PP_PER_DAY;
   return {
@@ -514,8 +517,8 @@ export function metricFacts(metric, provider, now, t, weeklyCapacity) {
       && resetDate.getTime() - now < highlightBefore),
     daily,
     trend,
-    weeklyStatus: isCodexWeekly && validPercent && !remainingIsZero(value)
-      ? codexWeeklyCapacityStatus(weeklyCapacity, t)
+    weeklyStatus: usesWeeklyCapacity && validPercent && !remainingIsZero(value)
+      ? weeklyCapacityStatus(weeklyCapacity, t)
       : null,
     showPace,
     showTrend,

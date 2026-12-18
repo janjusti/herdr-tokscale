@@ -1,5 +1,6 @@
 import { div } from "gpui-kit";
-import { h_flex, Scrollbar, v_flex } from "gpui-base";
+import { h_flex, Input, Scrollbar, v_flex } from "gpui-base";
+import { DATE_LOCALE_OPTIONS, DEFAULT_DATE_FORMATS } from "./locale.js";
 import {
   accountName,
   elapsedDurationText,
@@ -109,7 +110,10 @@ function compactMetricLabel(provider, label, output) {
   return label.slice(0, 2);
 }
 
-function providerStatusMark(status, t, now, id, provider, onOpenStatus, compact = false) {
+function providerStatusMark(
+  status, t, now, id, provider, onOpenStatus, compact = false,
+  dateFormats = DEFAULT_DATE_FORMATS,
+) {
   if (!status) return null;
   const unavailable = status.kind === "unavailable";
   const incident = status.kind === "incident";
@@ -123,7 +127,7 @@ function providerStatusMark(status, t, now, id, provider, onOpenStatus, compact 
     label,
     status.title,
     detail?.length > 240 ? `${detail.slice(0, 237).trimEnd()}…` : detail,
-    `${unavailable ? "Last attempt" : "Feed entry"} · ${elapsedForTooltip} ago (${fullDateTime(date)})`,
+    `${unavailable ? "Last attempt" : "Feed entry"} · ${elapsedForTooltip} ago (${fullDateTime(date, dateFormats)})`,
     incident && onOpenStatus ? "Click to open the service status page" : null,
   ].filter(Boolean).join("\n");
 
@@ -223,8 +227,45 @@ function settingsFilterToggle({ id, label, visible, t, onClick, tooltipLabel = l
     ]);
 }
 
+const DATE_FORMAT_FIELD_LABELS = {
+  dateLocale: "Date",
+  timeLocale: "Time",
+  weekdayLocale: "Weekday",
+};
+
+function dateFormatLocaleField({ field, value, input, error, t, onHelp }) {
+  const option = DATE_LOCALE_OPTIONS.find((item) => item.value === value);
+  const exampleKey = `${field.replace("Locale", "")}Example`;
+  const fieldName = DATE_FORMAT_FIELD_LABELS[field];
+  const helperText = error ?? `Example · ${option?.[exampleKey] ?? value}`;
+  const compactMessage = error
+    ? (value ? "Invalid locale" : "Enter code")
+    : option?.[exampleKey] ?? value;
+  return v_flex().id(`tokscale-${field}`).flex_1().min_w(0).gap(4).children([
+    h_flex().w_full().items_center().justify_between().gap(2).children([
+      div().min_w(0).truncate().text_size(10).font_semibold().text_color(t.foreground)
+        .child(fieldName),
+      toolbarButton({
+        id: `tokscale-${field}-help`,
+        label: "Help",
+        icon: "?",
+        tooltip: `Browse ${fieldName.toLowerCase()} locale templates`,
+        t,
+        compact: true,
+        onClick: (cx) => onHelp(field, cx),
+      }),
+    ]),
+    div().h(34).w_full().px(6).flex().items_center().rounded(5).bg(t.input).border(1)
+      .border_color(error ? t.blocked : t.border)
+      .child(Input.new(input).w_full().h_full().text_size(11).text_color(t.foreground)),
+    div().w_full().truncate().text_size(8).text_color(error ? t.blocked : t.dim)
+      .tooltip(helperText).child(compactMessage),
+  ]);
+}
+
 export function updateSettingsPanel({
   t, updateState, updateMode, onSelectMode, onCheckUpdate, onInstallUpdate, onDeferUpdate, onClose,
+  dateLocale, timeLocale, weekdayLocale, localeInputs, localeErrors, onOpenLocaleHelper,
   providerVisibility, onSelectProviderVisibility, filterOptions, hiddenProviders, hiddenCategories,
   onToggleHiddenProvider, onToggleHiddenCategory,
 }) {
@@ -275,6 +316,23 @@ export function updateSettingsPanel({
     ]);
   });
   const settingsContent = [
+    div().text_size(11).font_semibold().text_color(t.foreground).child("Date and time formats"),
+    div().text_size(9).text_color(t.muted)
+      .child("Choose a locale code for each component."),
+    h_flex().id("tokscale-date-format-locales").w_full().gap(8).children([
+      dateFormatLocaleField({
+        field: "dateLocale", value: dateLocale, input: localeInputs.dateLocale,
+        error: localeErrors.dateLocale, t, onHelp: onOpenLocaleHelper,
+      }),
+      dateFormatLocaleField({
+        field: "timeLocale", value: timeLocale, input: localeInputs.timeLocale,
+        error: localeErrors.timeLocale, t, onHelp: onOpenLocaleHelper,
+      }),
+      dateFormatLocaleField({
+        field: "weekdayLocale", value: weekdayLocale, input: localeInputs.weekdayLocale,
+        error: localeErrors.weekdayLocale, t, onHelp: onOpenLocaleHelper,
+      }),
+    ]),
     div().text_size(11).font_semibold().text_color(t.foreground).child("Provider visibility mode"),
     settingsChoice({
       id: "tokscale-provider-visibility-all",
@@ -378,6 +436,38 @@ export function updateSettingsPanel({
   ]);
 }
 
+export function dateLocaleHelperPanel({ t, field, locale, onChoose, onClose }) {
+  const fieldLabel = DATE_FORMAT_FIELD_LABELS[field] ?? "Date";
+  const exampleKey = `${field.replace("Locale", "")}Example`;
+  return v_flex().id("tokscale-locale-helper").w(380).max_h(560).gap(10).p(14).bg(t.surface)
+    .children([
+      h_flex().items_center().justify_between().children([
+        div().text_size(13).font_semibold().text_color(t.foreground)
+          .child(`Choose a ${fieldLabel.toLowerCase()} locale`),
+        toolbarButton({
+          id: "tokscale-locale-helper-close",
+          label: "Close",
+          icon: "×",
+          tooltip: "Close locale help",
+          t,
+          compact: false,
+          onClick: onClose,
+        }),
+      ]),
+      div().text_size(9).text_color(t.muted)
+        .child(`Selecting a template changes only the ${fieldLabel.toLowerCase()} format.`),
+      v_flex().id("tokscale-locale-options").w_full().h(470).min_h(0)
+        .overflow_y_scrollbar().gap(6).children(DATE_LOCALE_OPTIONS.map((option) => settingsChoice({
+          id: `tokscale-locale-helper-${option.value.toLowerCase()}`,
+          label: `${option.label} · ${option.value}`,
+          description: option[exampleKey],
+          selected: locale === option.value,
+          t,
+          onClick: (cx) => onChoose(option.value, cx),
+        }))),
+    ]);
+}
+
 function updateNotice({ updateState, t, compact, onInstallUpdate, onDeferUpdate }) {
   if (updateState?.status !== "available" || updateState.snoozed) return null;
   const version = updateState.availableVersion;
@@ -445,8 +535,8 @@ function weeklyStatusView(status, t) {
     ]);
 }
 
-function metricRow(metric, t, id, provider, now, weeklyCapacity, output, collapsed, onToggle) {
-  const facts = metricFacts(metric, provider, now, t, weeklyCapacity);
+function metricRow(metric, t, id, provider, now, weeklyCapacity, output, collapsed, onToggle, dateFormats = DEFAULT_DATE_FORMATS) {
+  const facts = metricFacts(metric, provider, now, t, weeklyCapacity, dateFormats);
   const quotaLabel = metricDisplayLabel(provider, output, facts.quotaLabel);
   const details = [
     facts.reset && facts.resetTooltip
@@ -504,8 +594,8 @@ function metricRow(metric, t, id, provider, now, weeklyCapacity, output, collaps
   return v_flex().id(id).gap(4).children(children);
 }
 
-function compactMetricRow(metric, index, provider, t, now, weeklyCapacity, output) {
-  const facts = metricFacts(metric, provider, now, t, weeklyCapacity);
+function compactMetricRow(metric, index, provider, t, now, weeklyCapacity, output, dateFormats = DEFAULT_DATE_FORMATS) {
+  const facts = metricFacts(metric, provider, now, t, weeklyCapacity, dateFormats);
   const label = metricDisplayLabel(provider, output, facts.quotaLabel);
   const shortLabel = compactMetricLabel(provider, facts.quotaLabel, output);
   const tooltip = [
@@ -533,7 +623,100 @@ function providerWeeklyCapacity(provider, metrics, now, output) {
   return weeklyCapacityInfo(metrics, provider, now, output?.reset_credits?.credits);
 }
 
-function compactProvider(output, index, t, now, showFullName, status, onOpenStatus) {
+function codexWatchWindowText(watch, dateFormats = DEFAULT_DATE_FORMATS) {
+  const timeWindow = watch?.window;
+  if (!timeWindow) return null;
+  if (timeWindow.label) {
+    return `${timeWindow.label}${timeWindow.timeZone ? ` (${timeWindow.timeZone})` : ""}`;
+  }
+  if (timeWindow.startAt && timeWindow.endAt) {
+    return `${fullDateTime(timeWindow.startAt, dateFormats)} – ${fullDateTime(timeWindow.endAt, dateFormats)}${timeWindow.timeZone ? ` (${timeWindow.timeZone})` : ""}`;
+  }
+  return timeWindow.targetAt
+    ? `Target ${fullDateTime(timeWindow.targetAt, dateFormats)}${timeWindow.timeZone ? ` (${timeWindow.timeZone})` : ""}`
+    : null;
+}
+
+function codexWatchTooltip(watch, dateFormats = DEFAULT_DATE_FORMATS) {
+  return [
+    "Codex Reset · explicit reset promise",
+    "Promise signal · not a confirmed reset.",
+    watch?.summary,
+    watch?.pending === "done" ? "Tibo said the reset is done; the monitor has not confirmed it yet."
+      : watch?.pending === "on_its_way" ? "Tibo said a reset is on its way."
+        : null,
+    codexWatchWindowText(watch, dateFormats),
+    watch?.stale ? "This Watch data may be stale." : null,
+    watch?.url ? "Click to open the original post." : "Click to open Codex Reset.",
+  ].filter(Boolean).join("\n");
+}
+
+function codexPromiseWindowLabel(watch) {
+  const timeWindow = watch?.window;
+  let label = timeWindow?.label ?? "";
+  if (timeWindow?.timeZone && label.toLowerCase().endsWith(timeWindow.timeZone.toLowerCase())) {
+    label = label.slice(0, -timeWindow.timeZone.length).trim();
+  }
+  const range = label.match(/^(\d{1,2}(?::\d{2})?)\s*(AM|PM)\s*[-–—]\s*(\d{1,2}(?::\d{2})?)\s*(AM|PM)$/i);
+  if (range) {
+    const [, start, startMeridiem, end, endMeridiem] = range;
+    return startMeridiem.toLowerCase() === endMeridiem.toLowerCase()
+      ? `${start}–${end} ${endMeridiem.toUpperCase()}`
+      : `${start} ${startMeridiem.toUpperCase()}–${end} ${endMeridiem.toUpperCase()}`;
+  }
+  if (label) return label.replace(/\s*[-–—]\s*/g, "–").replace(/\s+/g, " ");
+  if (timeWindow?.startAt || timeWindow?.endAt || timeWindow?.targetAt) return "Timed";
+  if (watch?.pending === "done") return "Awaiting confirmation";
+  if (watch?.pending === "on_its_way") return "On its way";
+  return "No time window";
+}
+
+function codexWatchMark(
+  watch, t, id, onOpenResetSource, width = 46, dateFormats = DEFAULT_DATE_FORMATS,
+) {
+  if (!watch) return null;
+  return div().id(id).flex_none().w(width).text_center().px(3).p(3).rounded(4)
+    .bg(t.raised).border(1).border_color(t.ansi3 ?? t.accent)
+    .text_size(8).font_semibold().text_color(t.ansi3 ?? t.accent)
+    .cursor_pointer().tooltip(codexWatchTooltip(watch, dateFormats))
+    .accessibility_label("Codex reset explicit promise alert")
+    .on_mouse_down("left", (_event, cx) => cx.stop_propagation())
+    .on_click((_event, cx) => {
+      cx.stop_propagation();
+      onOpenResetSource?.(watch.url);
+    })
+    .child("WATCH");
+}
+
+function codexWatchRow(watch, t, id, onOpenResetSource, dateFormats = DEFAULT_DATE_FORMATS) {
+  if (!watch) return null;
+  const windowText = codexWatchWindowText(watch, dateFormats);
+  const tooltip = codexWatchTooltip(watch, dateFormats);
+  return h_flex().id(id).min_w(0).items_center().gap(5)
+    .px(5).p(4).rounded(4)
+    .bg(t.raised).border(1).border_color(t.ansi3 ?? t.accent)
+    .text_size(9).text_color(t.foreground)
+    .cursor_pointer().tooltip(tooltip)
+    .accessibility_label("Codex reset explicit promise alert")
+    .on_mouse_down("left", (_event, cx) => cx.stop_propagation())
+    .on_click((_event, cx) => {
+      cx.stop_propagation();
+      onOpenResetSource?.(watch.url);
+    })
+    .children([
+      div().flex_none().font_semibold().text_color(t.ansi3 ?? t.accent).child("PROMISE"),
+      div().flex_1().min_w(0).truncate().text_color(t.foreground)
+        .child(`Codex reset · ${watch.summary}`),
+      windowText
+        ? div().flex_none().text_size(8).text_color(t.muted).child(windowText)
+        : null,
+    ].filter(Boolean));
+}
+
+function compactProvider(
+  output, index, t, now, showFullName, status, onOpenStatus, codexResetWatch, onOpenResetSource,
+  dateFormats = DEFAULT_DATE_FORMATS,
+) {
   const provider = providerKey(output);
   const name = providerTitle(provider);
   const incidentStatus = status?.kind === "incident";
@@ -544,13 +727,14 @@ function compactProvider(output, index, t, now, showFullName, status, onOpenStat
   const resetDetails = resetCredits.slice(0, 2).map((credit) => {
     const countdown = resetCreditCountdown(credit.expires_at, now);
     return countdown
-      ? `⚠ ${name} reset expires in ${countdown} (${fullDateTime(credit.expires_at)})`
-      : `${name} reset available until ${fullDateTime(credit.expires_at)}`;
+      ? `⚠ ${name} reset expires in ${countdown} (${fullDateTime(credit.expires_at, dateFormats)})`
+      : `${name} reset available until ${fullDateTime(credit.expires_at, dateFormats)}`;
   });
   if (availableCount > 2) resetDetails.push(`+${availableCount - 2} resets available`);
   const soonCredit = resetCredits.find((credit) => resetCreditCountdown(credit.expires_at, now));
   const soonCountdown = soonCredit ? resetCreditCountdown(soonCredit.expires_at, now) : null;
-  const statusMark = providerStatusMark(status, t, now, `rail-${index}`, provider, onOpenStatus, true);
+  const promiseWatch = provider === "codex" ? codexResetWatch : null;
+  const statusMark = providerStatusMark(status, t, now, `rail-${index}`, provider, onOpenStatus, true, dateFormats);
   const displayedName = showFullName && !status && name.length <= 6
     ? name
     : providerShortTitle(provider);
@@ -574,13 +758,16 @@ function compactProvider(output, index, t, now, showFullName, status, onOpenStat
       incidentStatus
         ? h_flex().w(36).items_center().justify_center().child(statusMark)
         : null,
+      promiseWatch
+        ? codexWatchMark(promiseWatch, t, `codex-reset-watch-rail-${index}`, onOpenResetSource, 36, dateFormats)
+        : null,
       soonCountdown
         ? div().w(36).text_center().text_size(8).font_semibold().text_color(t.blocked)
-          .tooltip(`Available reset expires in ${soonCountdown} · ${fullDateTime(soonCredit.expires_at)}`)
+          .tooltip(`Available reset expires in ${soonCountdown} · ${fullDateTime(soonCredit.expires_at, dateFormats)}`)
           .child(`⚠ ${soonCountdown.split(" ")[0]}`)
         : null,
       ...metrics.map((metric, metricIndex) =>
-        compactMetricRow(metric, metricIndex, provider, t, now, weeklyCapacity, output)),
+        compactMetricRow(metric, metricIndex, provider, t, now, weeklyCapacity, output, dateFormats)),
     ].filter(Boolean));
 }
 
@@ -612,21 +799,27 @@ function fitResetCredits(credits, availableCount, state, creditKeys) {
   return 0;
 }
 
-function resetCreditsRow(output, t, now, rowKey, state, onMeasure) {
+function resetCreditsRow(
+  output, t, now, rowKey, state, onMeasure, forecastState, codexResetWatch, onOpenResetSource,
+  dateFormats = DEFAULT_DATE_FORMATS,
+) {
   const resetCredits = output?.reset_credits;
-  if (!resetCredits || typeof resetCredits !== "object") return null;
+  const forecast = forecastState?.data;
+  const isCodex = providerKey(output) === "codex";
+  const promiseWatch = isCodex ? codexResetWatch : null;
+  const hasResetCredits = resetCredits !== null && typeof resetCredits === "object";
+  if (!hasResetCredits && !(isCodex && (forecast || forecastState?.error || promiseWatch))) return null;
   const credits = listedResetCredits(output);
   const creditKeys = credits.map((credit, index) => `${index}:${credit.expires_at}`);
-  const availableCount = Math.max(credits.length, Math.floor(Number(resetCredits.available_count) || 0));
+  const availableCount = Math.max(credits.length, Math.floor(Number(resetCredits?.available_count) || 0));
   const visibleCount = Number.isFinite(state.width)
     ? fitResetCredits(credits, availableCount, state, creditKeys)
     : credits.length;
   const visible = credits.slice(0, visibleCount);
-  if (availableCount <= 0) return null;
   const overflow = Math.max(0, availableCount - visible.length);
   const items = visible.map((credit, index) => {
-    const date = shortDate(credit.expires_at);
-    const dateTime = fullDateTime(credit.expires_at);
+    const date = shortDate(credit.expires_at, dateFormats);
+    const dateTime = fullDateTime(credit.expires_at, dateFormats);
     const countdown = resetCreditCountdown(credit.expires_at, now);
     const label = countdown ? `⚠ Expires in ${countdown}` : date ?? "Reset";
     const tooltip = countdown
@@ -645,7 +838,7 @@ function resetCreditsRow(output, t, now, rowKey, state, onMeasure) {
   });
   if (overflow > 0) {
     const hiddenCredits = credits.slice(visible.length).map((credit) => {
-      const date = fullDateTime(credit.expires_at);
+      const date = fullDateTime(credit.expires_at, dateFormats);
       const countdown = resetCreditCountdown(credit.expires_at, now);
       return countdown
         ? `⚠ Expires in ${countdown}${date ? ` · ${date}` : ""}`
@@ -662,18 +855,77 @@ function resetCreditsRow(output, t, now, rowKey, state, onMeasure) {
       .text_size(9).text_color(t.muted).tooltip(tooltip).child(`+${overflow}`));
   }
 
-  return h_flex().items_center().gap(6).children([
-    div().flex_none().text_size(9).text_color(t.muted).child("Resets:"),
-    h_flex().id(`reset-credit-list-${rowKey}`).flex_1().min_w(0).items_center().gap(4)
+  const forecastAge = forecast?.updatedAt ? Math.max(0, now - forecast.updatedAt) : null;
+  const forecastStale = forecastAge !== null
+    && (forecastAge > 15 * 60 * 1000 || Boolean(forecastState?.error));
+  const forecastTooltip = [
+    "Codex reset probability · Codex Reset",
+    forecast?.updatedAt ? `Updated ${elapsedText(forecast.updatedAt, now)} ago` : null,
+    forecastStale ? "This forecast may be stale." : null,
+    forecastState?.error ? `Last refresh failed: ${forecastState.error}` : null,
+    "Click to open the forecast source.",
+  ].filter(Boolean).join("\n");
+  const probabilityColor = forecastStale ? t.dim : t.accent;
+  const probabilities = isCodex && forecast
+    ? h_flex().flex_none().items_center().gap(4).children([
+      ["24h", forecast.chance24h],
+      ["48h", forecast.chance48h],
+    ].map(([label, chance]) =>
+      h_flex().id(`codex-reset-probability-${rowKey}-${label}`).flex_none()
+        .items_center().gap(3).px(4).p(3).rounded(4).bg(t.raised)
+        .text_size(8).text_color(probabilityColor).tooltip(forecastTooltip)
+        .cursor_pointer()
+        .on_mouse_down("left", (_event, cx) => cx.stop_propagation())
+        .on_click((_event, cx) => {
+          cx.stop_propagation();
+          onOpenResetSource?.(null);
+        })
+        .children([
+          div().text_color(t.muted).child(label),
+          div().font_semibold().text_color(probabilityColor).child(`${chance}%`),
+        ])))
+    : isCodex && forecastState?.error
+      ? div().flex_none().text_size(8).text_color(t.dim).tooltip(forecastState.error)
+        .child("Forecast unavailable")
+      : null;
+  const creditList = availableCount > 0
+    ? h_flex().id(`reset-credit-list-${rowKey}`).flex_1().min_w(0).items_center().gap(4)
       .overflow_x_hidden()
       .on_size_change((size, cx) => onMeasure("row", "width", size.width, cx))
-      .children(items),
-  ]);
+      .children(items)
+    : null;
+  const promise = promiseWatch
+    ? h_flex().id(`codex-reset-promise-${rowKey}`).flex_none().max_w(82)
+      .items_center().gap(3).px(3).p(2).rounded(4)
+      .bg(t.raised).border(1).border_color(t.ansi3 ?? t.accent)
+      .text_size(7).cursor_pointer().tooltip(codexWatchTooltip(promiseWatch, dateFormats))
+      .accessibility_label("Explicit Codex reset promise, not confirmed reset")
+      .on_mouse_down("left", (_event, cx) => cx.stop_propagation())
+      .on_click((_event, cx) => {
+        cx.stop_propagation();
+        onOpenResetSource?.(promiseWatch.url);
+      })
+      .children([
+        div().flex_none().font_semibold().text_color(t.ansi3 ?? t.accent).child("PROMISE"),
+        div().min_w(0).max_w(44).truncate().text_color(t.foreground)
+          .child(codexPromiseWindowLabel(promiseWatch)),
+      ])
+    : null;
+
+  return h_flex().items_center().gap(6).children([
+    div().flex_none().text_size(9).text_color(t.muted).child("Resets:"),
+    creditList,
+    promise,
+    probabilities,
+  ].filter(Boolean));
 }
 
-function collapsedProviderSummary(output, metrics, provider, t, now, weeklyCapacity, cardKey, onMeasure) {
+function collapsedProviderSummary(
+  output, metrics, provider, t, now, weeklyCapacity, cardKey, onMeasure,
+  dateFormats = DEFAULT_DATE_FORMATS,
+) {
   const visibleMetrics = metrics.slice(0, 3).map((metric, index) => {
-    const facts = metricFacts(metric, provider, now, t, weeklyCapacity);
+    const facts = metricFacts(metric, provider, now, t, weeklyCapacity, dateFormats);
     const shortLabel = compactMetricLabel(provider, facts.quotaLabel, output);
     const tooltip = [
       metricDisplayLabel(provider, output, facts.quotaLabel),
@@ -690,7 +942,7 @@ function collapsedProviderSummary(output, metrics, provider, t, now, weeklyCapac
   });
   const hiddenMetrics = metrics.slice(visibleMetrics.length);
   const hiddenTooltip = hiddenMetrics.map((metric) => {
-    const facts = metricFacts(metric, provider, now, t, weeklyCapacity);
+    const facts = metricFacts(metric, provider, now, t, weeklyCapacity, dateFormats);
     return `${metricDisplayLabel(provider, output, facts.quotaLabel)} · ${facts.remainingText}`;
   }).join("\n");
   const resetCount = Math.max(
@@ -733,11 +985,11 @@ function estimateTextWidth(text, size) {
   }, 0);
 }
 
-function estimateCollapsedProviderSummaryWidth(output, provider, t, now) {
+function estimateCollapsedProviderSummaryWidth(output, provider, t, now, dateFormats = DEFAULT_DATE_FORMATS) {
   const metrics = Array.isArray(output.metrics) ? output.metrics : [];
   const weeklyCapacity = providerWeeklyCapacity(provider, metrics, now, output);
   const itemWidths = metrics.slice(0, 3).map((metric) => {
-    const facts = metricFacts(metric, provider, now, t, weeklyCapacity);
+    const facts = metricFacts(metric, provider, now, t, weeklyCapacity, dateFormats);
     return estimateTextWidth(compactMetricLabel(provider, facts.quotaLabel, output), 8)
       + 2 + estimateTextWidth(facts.remainingPercentText ?? "—", 9);
   });
@@ -778,12 +1030,15 @@ function providerCard(
   output, index, t, now, resetCreditState, onResetCreditMeasure, onCardMeasure, status, onOpenStatus,
   cardKey, collapsed, summaryBelow, onToggleProviderCard, onSummaryMeasure,
   collapsedMetrics, onToggleMetric, dragging, onStartDrag,
+  codexResetForecast, codexResetWatch, codexResetFreshWatch, onOpenResetSource,
+  dateFormats = DEFAULT_DATE_FORMATS,
 ) {
   const provider = providerKey(output);
   const title = providerTitle(provider) || "AI provider";
   const metrics = Array.isArray(output.metrics) ? output.metrics : [];
   const weeklyCapacity = providerWeeklyCapacity(provider, metrics, now, output);
   const metadata = providerMetadata(output, provider);
+  const promiseWatch = provider === "codex" ? codexResetFreshWatch : null;
   const toggleLabel = collapsed
     ? `Click anywhere on this card to expand ${title} quotas`
     : `Double-click this header to collapse ${title} quotas`;
@@ -808,7 +1063,12 @@ function providerCard(
       ).child(title),
     ]);
   const cardActions = h_flex().flex_none().items_center().gap(3).children([
-    providerStatusMark(status, t, now, `card-${index}`, provider, onOpenStatus),
+    providerStatusMark(status, t, now, `card-${index}`, provider, onOpenStatus, false, dateFormats),
+    promiseWatch
+      ? codexWatchMark(
+        promiseWatch, t, `codex-reset-watch-collapsed-${cardKey}`, onOpenResetSource, 46, dateFormats,
+      )
+      : null,
     div().id(`provider-card-toggle-${cardKey}`).w(20).h(20).flex_none()
       .flex().items_center().justify_center().rounded(4)
       .text_size(12).text_color(t.muted).cursor_pointer().hover((style) => style.bg(t.hover))
@@ -821,7 +1081,9 @@ function providerCard(
       .child(collapsed ? "▸" : "▾"),
   ].filter(Boolean));
   const collapsedSummary = collapsed
-    ? collapsedProviderSummary(output, metrics, provider, t, now, weeklyCapacity, cardKey, onSummaryMeasure)
+    ? collapsedProviderSummary(
+      output, metrics, provider, t, now, weeklyCapacity, cardKey, onSummaryMeasure, dateFormats,
+    )
     : null;
   const header = collapsed
     ? summaryBelow
@@ -866,6 +1128,7 @@ function providerCard(
             output,
             metricCollapsed,
             (cx) => onToggleMetric(metricKey, cx, metricCollapsed),
+            dateFormats,
           );
         }))
         : div().text_size(10).text_color(t.dim).child(output.tokscaleFilteredAllMetrics
@@ -875,7 +1138,13 @@ function providerCard(
       ? div().text_size(10).text_color(t.accent).child("No plan limit reported")
       : null,
     !collapsed
-      ? resetCreditsRow(output, t, now, index, resetCreditState, onResetCreditMeasure)
+      ? resetCreditsRow(
+        output, t, now, cardKey, resetCreditState, onResetCreditMeasure,
+        provider === "codex" ? codexResetForecast : null,
+        provider === "codex" ? codexResetWatch : null,
+        onOpenResetSource,
+        dateFormats,
+      )
       : null,
     onStartDrag ? providerGrip(cardKey, title, t, dragging, onStartDrag) : null,
   ].filter(Boolean);
@@ -994,8 +1263,9 @@ export function estimatedVerticalHeight(outputs, showEmptyMessage = false) {
 function verticalMetricRow(
   metric, provider, index, t, now, output, weeklyCapacity, statusMark,
   incidentStatus = false, compactStatus = false, onOpenStatus,
+  dateFormats = DEFAULT_DATE_FORMATS,
 ) {
-  const facts = metricFacts(metric, provider, now, t, weeklyCapacity);
+  const facts = metricFacts(metric, provider, now, t, weeklyCapacity, dateFormats);
   const name = providerTitle(provider);
   const account = providerMetadata(output, provider);
   const quotaLabel = metricDisplayLabel(provider, output, facts.quotaLabel);
@@ -1041,7 +1311,8 @@ function verticalUnavailableRow(output, index, t, statusMark, onOpenStatus) {
 }
 
 export function verticalPanel({
-  t, now, outputs, loading, error, activeMode, updatedAt, width, canToggleMode, providerStatuses,
+  t, now, outputs, loading, error, activeMode, updatedAt, width, canToggleMode, providerStatuses, dateFormats,
+  codexResetFreshWatch, onOpenResetSource,
   updateState, onRefresh, onOpenSettings, onOpenStatus, onToggleMode, onSize, emptyMessage,
 }) {
   const compactActions = width < COMPACT_HEADER_WIDTH;
@@ -1059,17 +1330,23 @@ export function verticalPanel({
     const incidentStatus = status?.kind === "incident";
     const weeklyCapacity = providerWeeklyCapacity(provider, metrics, now, output);
     const statusMark = providerStatusMark(
-      status, t, now, `reduced-${outputIndex}`, provider, onOpenStatus, width < 190,
+      status, t, now, `reduced-${outputIndex}`, provider, onOpenStatus, width < 190, dateFormats,
     );
-    return metrics.length
+    const watchRow = provider === "codex" && codexResetFreshWatch
+      ? [codexWatchRow(
+        codexResetFreshWatch, t, `codex-reset-watch-reduced-${outputIndex}`, onOpenResetSource, dateFormats,
+      )]
+      : [];
+    return [...watchRow, ...(metrics.length
       ? metrics.map((metric, metricIndex) => verticalMetricRow(
         metric, provider, `${outputIndex}-${metricIndex}`, t, now, output, weeklyCapacity,
         metricIndex === 0 ? statusMark : null,
         incidentStatus,
         width < 190,
         onOpenStatus,
+        dateFormats,
       ))
-      : [verticalUnavailableRow(output, outputIndex, t, statusMark, onOpenStatus)];
+      : [verticalUnavailableRow(output, outputIndex, t, statusMark, onOpenStatus)])];
   });
   return v_flex().id("tokscale-root").size_full().min_h(0).bg(t.chrome).p(6).gap(4)
     .on_size_change((size, cx) => onSize(size, cx))
@@ -1112,7 +1389,8 @@ export function verticalPanel({
 }
 
 export function compactPanel({
-  t, now, outputs, loading, error, activeMode, updatedAt, showFullProviderName, providerStatuses,
+  t, now, outputs, loading, error, activeMode, updatedAt, showFullProviderName, providerStatuses, dateFormats,
+  codexResetFreshWatch, onOpenResetSource,
   updateState, onRefresh, onOpenSettings, onOpenStatus, emptyMessage,
 }) {
   const hasData = outputs.length > 0;
@@ -1126,6 +1404,8 @@ export function compactPanel({
         compactProvider(
           output, index, t, now, showFullProviderName,
           providerStatuses[providerKey(output)], onOpenStatus,
+          providerKey(output) === "codex" ? codexResetFreshWatch : null, onOpenResetSource,
+          dateFormats,
         )))
     : div().id("tokscale-compact-empty").w(28).h(24).flex().items_center().justify_center()
       .text_size(12).text_color(error ? t.blocked : t.muted)
@@ -1150,7 +1430,8 @@ export function compactPanel({
 }
 
 export function fullPanel({
-  t, now, outputs, loading, error, activeMode, updatedAt, width, canToggleMode, providerStatuses,
+  t, now, outputs, loading, error, activeMode, updatedAt, width, canToggleMode, providerStatuses, dateFormats,
+  codexResetForecast, codexResetWatch, codexResetFreshWatch, onOpenResetSource,
   updateState, onRefresh, onOpenSettings, onOpenStatus, onInstallUpdate, onDeferUpdate,
   onToggleMode, onSize, onCardMeasure, resetCreditLayouts, onResetCreditMeasure,
   collapsedCards, collapsedSummaryWidths, collapsedMetrics, onToggleProviderCard, onToggleMetric,
@@ -1221,10 +1502,12 @@ export function fullPanel({
     const title = providerTitle(card.provider) || "AI provider";
     const titleWidth = estimateTextWidth(title, 12) + 4;
     const summaryWidth = collapsedSummaryWidths?.[card.cardKey]
-      ?? estimateCollapsedProviderSummaryWidth(card.output, card.provider, t, now);
+      ?? estimateCollapsedProviderSummaryWidth(card.output, card.provider, t, now, dateFormats);
     const hasStatus = Boolean(providerStatuses?.[card.provider]);
+    const hasWatch = card.provider === "codex" && Boolean(codexResetFreshWatch);
     const actionsWidth = COLLAPSED_TOGGLE_WIDTH
-      + (hasStatus ? COLLAPSED_STATUS_WIDTH + COLLAPSED_STATUS_GAP : 0);
+      + (hasStatus ? COLLAPSED_STATUS_WIDTH + COLLAPSED_STATUS_GAP : 0)
+      + (hasWatch ? 46 + COLLAPSED_ACTION_GAP : 0);
     const requiredWidth = COLLAPSED_CARD_HORIZONTAL_INSET
       + (hasProviderGrip ? PROVIDER_GRIP_INSET : 0)
       + titleWidth + COLLAPSED_CONTENT_GAP + summaryWidth
@@ -1303,6 +1586,11 @@ export function fullPanel({
             onToggleMetric,
             dragging,
             canDrag ? (event, cx) => onStartDrag(provider, event, cx) : null,
+            codexResetForecast,
+            codexResetWatch,
+            codexResetFreshWatch,
+            onOpenResetSource,
+            dateFormats,
           );
         }, onUpdateDrag)
       : v_flex().flex_1().items_center().justify_center().p(12)

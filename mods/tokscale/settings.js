@@ -1,9 +1,10 @@
 import { setShared, shared } from "herdr";
+import { DEFAULT_DATE_LOCALE, normalizeDateLocale } from "./locale.js";
 
 const SETTINGS_KEY = "tokscale.settings";
 const LEGACY_UPDATE_MODE_KEY = "tokscale.update-mode";
 const LEGACY_PANEL_MODE_KEY = "tokscale.panel-mode";
-const SETTINGS_SCHEMA = 1;
+const SETTINGS_SCHEMA = 4;
 
 function isRecord(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -14,10 +15,19 @@ function normalizeSettings(value) {
   const updates = isRecord(saved.updates) ? saved.updates : {};
   const panel = isRecord(saved.panel) ? saved.panel : {};
   const providers = isRecord(saved.providers) ? saved.providers : {};
+  const storedLocale = Number(saved.schema ?? 0) < 3
+      && saved.locale === "en-US"
+    ? DEFAULT_DATE_LOCALE
+    : saved.locale;
+  const legacyLocale = normalizeDateLocale(storedLocale ?? DEFAULT_DATE_LOCALE);
+  const { locale: _legacyLocale, ...savedFields } = saved;
   return {
     // Preserve future preference groups as fields are added.
-    ...saved,
+    ...savedFields,
     schema: SETTINGS_SCHEMA,
+    dateLocale: normalizeDateLocale(saved.dateLocale ?? legacyLocale),
+    timeLocale: normalizeDateLocale(saved.timeLocale ?? legacyLocale),
+    weekdayLocale: normalizeDateLocale(saved.weekdayLocale ?? legacyLocale),
     updates: {
       ...updates,
       mode: updates.mode === "automatic" ? "automatic" : "manual",

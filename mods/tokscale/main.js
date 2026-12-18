@@ -1,5 +1,5 @@
 import { View } from "gpui-kit";
-import { ScrollHandle } from "gpui-base";
+import { InputState, ScrollHandle } from "gpui-base";
 import {
   agents,
   checking,
@@ -24,6 +24,7 @@ import {
 } from "./quota.js";
 import {
   compactPanel,
+  dateLocaleHelperPanel,
   estimatedFullHeight,
   estimatedVerticalHeight,
   fullPanel,
@@ -31,6 +32,7 @@ import {
   verticalPanel,
 } from "./rows.js";
 import { pollProviderStatus, providerStatusPage, STATUS_PROVIDERS } from "./status.js";
+import { activeCodexResetWatch, pollCodexResetForecast } from "./codex-reset.js";
 import {
   checkTokscaleUpdate,
   beginTokscaleUpdateCheck,
@@ -43,10 +45,12 @@ import {
   shouldCheckTokscaleUpdate,
 } from "./update.js";
 import { readTokscaleSettings, updateTokscaleSettings } from "./settings.js";
+import { resolveDateLocale } from "./locale.js";
 
 const TICK_MS = 60 * 1000;
 const ACTIVE_REFRESH_MS = 60 * 1000;
 const IDLE_REFRESH_MS = 5 * 60 * 1000;
+const DATE_LOCALE_FIELDS = ["dateLocale", "timeLocale", "weekdayLocale"];
 const FULL_PANEL_SIZE_BUFFER = 20;
 const PROVIDER_DRAG_THRESHOLD = 4;
 const PROVIDER_AGENT_ALIASES = {
@@ -154,6 +158,7 @@ function sidebarWidth(tree) {
 export default class Tokscale extends View {
   init(_props, cx) {
     this.settingsOverlay = props()?.tokscaleSettings === true;
+    this.localeHelperOverlay = props()?.tokscaleLocaleHelper === true;
     this.outputs = [];
     this.size = null;
     this.updatedAt = null;
@@ -172,22 +177,38 @@ export default class Tokscale extends View {
     this.lastProviderCardExpansion = null;
     this.lastProviderVisibilitySignature = null;
     this.providerStatuses = {};
+    this.codexResetForecast = { data: null, error: null, checkedAt: null };
+    this.codexResetBusy = false;
     this.updateState = readTokscaleUpdateState();
     const savedSettings = readTokscaleSettings();
+    if (this.settingsOverlay && !checking()) {
+      this.localeInputs = {};
+      this.localeInputsDirty = {};
+      this.localeErrors = {};
+      for (const field of DATE_LOCALE_FIELDS) {
+        const input = InputState.new({ value: savedSettings[field], placeholder: "e.g. pt-BR" });
+        this.localeInputs[field] = input;
+        this.localeInputsDirty[field] = false;
+        this.localeErrors[field] = null;
+        input.on("change", (_event, cx) => this.handleLocaleInput(field, cx));
+      }
+    }
     this.updateMode = savedSettings.updates.mode;
     this.checkingUpdate = false;
     this.installingUpdate = false;
     this.panelMode = savedSettings.panel.mode;
     this.renderedMode = null;
-    if (checking() || this.settingsOverlay) return;
+    if (checking() || this.settingsOverlay || this.localeHelperOverlay) return;
 
     this.refresh(cx);
     this.updateRefreshMode(cx);
     this.refreshProviderStatuses(cx);
+    this.refreshCodexResetForecast(cx);
     this.checkUpdate(cx);
     cx.timer.every(TICK_MS, (cx) => {
       this.updateRefreshMode(cx);
       this.refreshProviderStatuses(cx);
+      this.refreshCodexResetForecast(cx);
       this.checkUpdate(cx);
     });
   }
@@ -262,6 +283,49 @@ export default class Tokscale extends View {
     } else if (this.updateState.status !== "checking" && this.updateState.status !== "installing") {
       this.checkUpdate(cx, true);
     }
+  }
+
+  handleLocaleInput(field, cx) {
+    const input = this.localeInputs[field];
+    const typedLocale = input.value().trim();
+    const locale = resolveDateLocale(typedLocale);
+    if (locale) {
+      if (input.value() !== locale) input.set_value(locale);
+      this.localeInputsDirty[field] = false;
+      this.localeErrors[field] = null;
+      updateTokscaleSettings({ [field]: locale });
+    } else {
+      this.localeInputsDirty[field] = true;
+      this.localeErrors[field] = typedLocale
+        ? "Unsupported locale code. Use Help to see supported codes."
+        : "Enter a locale code, such as pt-BR.";
+    }
+    cx.notify();
+  }
+
+  openLocaleHelper(field) {
+    if (!DATE_LOCALE_FIELDS.includes(field)) return;
+    this.localeInputsDirty[field] = false;
+    openOverlay({
+      mod: installedTokscaleModName(layout()),
+      kind: "dialog",
+      width: 420,
+      props: { tokscaleLocaleHelper: true, formatField: field },
+    });
+  }
+
+  chooseLocale(field, locale, cx) {
+    if (!DATE_LOCALE_FIELDS.includes(field)) return;
+    const resolved = resolveDateLocale(locale);
+    if (!resolved) return;
+    updateTokscaleSettings({ [field]: resolved });
+    const overlay = props()?.overlay;
+    if (overlay) closeOverlay(overlay);
+    cx.notify();
+  }
+
+  close() {
+    for (const input of Object.values(this.localeInputs ?? {})) input.release();
   }
 
   openSettings() {
@@ -341,6 +405,48 @@ export default class Tokscale extends View {
     exec(launcher[0], launcher[1]).then((result) => {
       if (result.code !== 0) console.error(`Could not open provider status page: ${result.stderr}`);
     }).catch((error) => console.error(`Could not open provider status page: ${error}`));
+  }
+
+  openCodexResetSource(url) {
+    const safeUrl = typeof url === "string"
+      && /^https:\/\/(?:www\.)?(?:x\.com|twitter\.com|codex-reset\.com)(?:\/|$)/i.test(url)
+      ? url
+      : "https://codex-reset.com/";
+    const platform = window()?.platform;
+    const launcher = platform === "macos"
+      ? ["open", [safeUrl]]
+      : platform === "windows"
+        ? ["explorer.exe", [safeUrl]]
+        : platform === "linux"
+          ? ["xdg-open", [safeUrl]]
+          : null;
+    if (!launcher) return;
+
+    exec(launcher[0], launcher[1]).then((result) => {
+      if (result.code !== 0) console.error(`Could not open Codex Reset source: ${result.stderr}`);
+    }).catch((error) => console.error(`Could not open Codex Reset source: ${error}`));
+  }
+
+  refreshCodexResetForecast(cx) {
+    if (this.codexResetBusy || !window()?.visible) return;
+    this.codexResetBusy = true;
+    cx.spawn(async (cx) => {
+      try {
+        const state = await pollCodexResetForecast(cx);
+        if (this.codexResetForecast !== state) {
+          this.codexResetForecast = state;
+          cx.notify();
+        }
+      } catch (error) {
+        this.codexResetForecast = {
+          ...this.codexResetForecast,
+          error: String(error?.message ?? error).slice(0, 180),
+        };
+        cx.notify();
+      } finally {
+        this.codexResetBusy = false;
+      }
+    });
   }
 
   refreshProviderStatuses(cx) {
@@ -614,12 +720,40 @@ export default class Tokscale extends View {
 
   render(cx) {
     const t = theme();
+    if (this.localeHelperOverlay) {
+      const savedSettings = readTokscaleSettings();
+      const field = DATE_LOCALE_FIELDS.includes(props()?.formatField)
+        ? props().formatField
+        : "dateLocale";
+      return dateLocaleHelperPanel({
+        t,
+        field,
+        locale: savedSettings[field],
+        onChoose: (locale, cx) => this.chooseLocale(field, locale, cx),
+        onClose: () => {
+          const overlay = props()?.overlay;
+          if (overlay) closeOverlay(overlay);
+        },
+      });
+    }
     if (this.settingsOverlay) {
       const savedSettings = readTokscaleSettings();
+      for (const field of DATE_LOCALE_FIELDS) {
+        const input = this.localeInputs[field];
+        if (!this.localeInputsDirty[field] && input.value() !== savedSettings[field]) {
+          input.set_value(savedSettings[field]);
+        }
+      }
       return updateSettingsPanel({
         t,
         updateState: readTokscaleUpdateState(),
         updateMode: readTokscaleUpdateMode(),
+        dateLocale: savedSettings.dateLocale,
+        timeLocale: savedSettings.timeLocale,
+        weekdayLocale: savedSettings.weekdayLocale,
+        localeInputs: this.localeInputs,
+        localeErrors: this.localeErrors,
+        onOpenLocaleHelper: (field) => this.openLocaleHelper(field),
         providerVisibility: savedSettings.providers.visibility,
         filterOptions: props()?.filterOptions,
         hiddenProviders: savedSettings.providers.hiddenProviders,
@@ -641,6 +775,11 @@ export default class Tokscale extends View {
     const now = Date.now();
     const allOutputs = this.outputs ?? [];
     const savedSettings = readTokscaleSettings();
+    const dateFormats = {
+      dateLocale: savedSettings.dateLocale,
+      timeLocale: savedSettings.timeLocale,
+      weekdayLocale: savedSettings.weekdayLocale,
+    };
     const providerVisibility = savedSettings.providers.visibility;
     const agentVisibleOutputs = visibleProviderOutputs(
       allOutputs,
@@ -686,6 +825,7 @@ export default class Tokscale extends View {
     const view = {
       t,
       now,
+      dateFormats,
       width: this.size?.width ?? 0,
       outputs,
       emptyMessage,
@@ -694,7 +834,11 @@ export default class Tokscale extends View {
       activeMode: this.refreshInterval === ACTIVE_REFRESH_MS,
       updatedAt: this.updatedAt,
       providerStatuses: this.providerStatuses,
+      codexResetForecast: this.codexResetForecast,
+      codexResetWatch: activeCodexResetWatch(this.codexResetForecast, now),
+      codexResetFreshWatch: activeCodexResetWatch(this.codexResetForecast, now, true),
       onOpenStatus: (provider) => this.openProviderStatus(provider),
+      onOpenResetSource: (url) => this.openCodexResetSource(url),
       updateState: this.updateState,
       updateMode: this.updateMode,
       canToggleMode: allOutputs.length > 0 && Boolean(findModNode(tree, installedTokscaleModName(tree))?.id),

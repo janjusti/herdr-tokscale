@@ -1,8 +1,17 @@
+import {
+  DEFAULT_DATE_FORMATS,
+  formatClockTime,
+  formatFullDateTime,
+  formatShortDate,
+  formatWeekday,
+} from "./locale.js";
+
 const MINUTE_MS = 60 * 1000;
 const HOUR_MS = 60 * MINUTE_MS;
 const DAY_MS = 24 * HOUR_MS;
+const WEEK_DAYS = 7;
 const DURATION_DETAIL_LIMIT_MS = 3 * DAY_MS;
-const RESET_CLOCK_BEFORE_MS = 12 * HOUR_MS;
+const RESET_CLOCK_BEFORE_MS = DAY_MS;
 export const COUNTDOWN_SECONDS_THRESHOLD_MS = 10 * MINUTE_MS;
 const RESET_CREDIT_ALERT_MS = 5 * DAY_MS;
 const MONTH_CYCLE_MS = 30 * DAY_MS;
@@ -66,11 +75,19 @@ export function parsedDate(value) {
   return Number.isNaN(date.getTime()) ? null : date;
 }
 
-function pad2(value) {
-  return String(value).padStart(2, "0");
+function normalizeDateFormats(value = DEFAULT_DATE_FORMATS) {
+  if (typeof value === "string") {
+    return { dateLocale: value, timeLocale: value, weekdayLocale: value };
+  }
+  return {
+    dateLocale: value?.dateLocale ?? DEFAULT_DATE_FORMATS.dateLocale,
+    timeLocale: value?.timeLocale ?? DEFAULT_DATE_FORMATS.timeLocale,
+    weekdayLocale: value?.weekdayLocale ?? DEFAULT_DATE_FORMATS.weekdayLocale,
+  };
 }
 
-function resetText(value, now) {
+function resetText(value, now, formats = DEFAULT_DATE_FORMATS) {
+  const dateFormats = normalizeDateFormats(formats);
   const date = parsedDate(value);
   if (!date) return null;
   const remainingMs = date.getTime() - now;
@@ -87,8 +104,17 @@ function resetText(value, now) {
     const minutes = totalMinutes % 60;
     text = `${days > 0 ? `${days}d` : ""}${hours}h${minutes}m`;
   }
-  return remainingMs > 0 && remainingMs < RESET_CLOCK_BEFORE_MS
-    ? `${text} (${clockTime(date, now)})`
+  const remainingDays = Math.floor(remainingMs / DAY_MS);
+  if (remainingDays >= 1 && remainingDays <= WEEK_DAYS) {
+    const dateText = remainingMs > DAY_MS
+      ? shortDate(date, dateFormats)
+      : clockTime(date, now, dateFormats);
+    const weekday = formatWeekday(date, dateFormats.weekdayLocale);
+    return `${text} (${dateText} ${weekday})`;
+  }
+  if (remainingMs > DAY_MS) return `${text} (${shortDate(date, dateFormats)})`;
+  return remainingMs > 0 && remainingMs <= RESET_CLOCK_BEFORE_MS
+    ? `${text} (${clockTime(date, now, dateFormats)})`
     : text;
 }
 
@@ -119,26 +145,23 @@ export function resetCountdownDeadlines(outputs) {
   ]).map((value) => parsedDate(value)?.getTime()).filter(Number.isFinite);
 }
 
-export function fullDateTime(value) {
+export function fullDateTime(value, formats = DEFAULT_DATE_FORMATS) {
   const date = parsedDate(value);
   if (!date) return null;
-  return `${pad2(date.getDate())}/${pad2(date.getMonth() + 1)}/${date.getFullYear()} ${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`;
+  const dateFormats = normalizeDateFormats(formats);
+  return formatFullDateTime(date, dateFormats.dateLocale, dateFormats.timeLocale);
 }
 
-function clockTime(value, referenceTime) {
+function clockTime(value, referenceTime, formats = DEFAULT_DATE_FORMATS) {
   const date = new Date(value);
-  const time = `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
-  const reference = new Date(referenceTime);
-  const sameDay = date.getFullYear() === reference.getFullYear()
-    && date.getMonth() === reference.getMonth()
-    && date.getDate() === reference.getDate();
-  return sameDay ? time : `${pad2(date.getDate())}/${pad2(date.getMonth() + 1)} ${time}`;
+  const dateFormats = normalizeDateFormats(formats);
+  return formatClockTime(date, referenceTime, dateFormats.dateLocale, dateFormats.timeLocale);
 }
 
-export function shortDate(value) {
+export function shortDate(value, formats = DEFAULT_DATE_FORMATS) {
   const date = parsedDate(value);
   if (!date) return null;
-  return `${pad2(date.getDate())}/${pad2(date.getMonth() + 1)}`;
+  return formatShortDate(date, normalizeDateFormats(formats).dateLocale);
 }
 
 export function elapsedText(value, now) {
@@ -389,7 +412,7 @@ export function weeklyCapacityInfo(metrics, provider = "codex", now, resetCredit
   };
 }
 
-function weeklyCapacityStatus(info, t) {
+function weeklyCapacityStatus(info, t, dateFormats) {
   if (!info) {
     return {
       label: "Index unavailable",
@@ -411,7 +434,7 @@ function weeklyCapacityStatus(info, t) {
   const estimate = slowDown
     ? "Using all remaining 5h capacity could exhaust the weekly quota before the next reset; slow down if you want it to last."
     : "The remaining weekly quota may exceed projected 5h capacity before the next reset; use more if you want to spend it by then.";
-  const deadline = `${info.capacityDeadlineLabel} in ${durationText(info.capacityTimeLeft)} (${fullDateTime(info.capacityDeadline)})`;
+  const deadline = `${info.capacityDeadlineLabel} in ${durationText(info.capacityTimeLeft)} (${fullDateTime(info.capacityDeadline, dateFormats)})`;
   const tooltip = [
     `Index ${indexText} · weekly remaining ÷ 5h capacity through the next reset`,
     `${formatFixedNumber(info.weeklyCyclesNeeded)} cycles needed · ${formatFixedNumber(info.fiveHourCapacityAvailable)} available before ${deadline}`,
@@ -427,7 +450,7 @@ function weeklyCapacityStatus(info, t) {
   };
 }
 
-function trendInfo(metric, provider, remaining, now, t, daily) {
+function trendInfo(metric, provider, remaining, now, t, daily, dateFormats) {
   const resetDate = parsedDate(metric?.resets_at);
   if (!resetDate) return null;
   const duration = windowDurationMs(metric, provider, resetDate);
@@ -447,7 +470,7 @@ function trendInfo(metric, provider, remaining, now, t, daily) {
     ? exhaustionEstimate(metric, provider, used, remaining, duration, timeLeft)
     : null;
   const exhaustionAt = exhaustion
-    ? clockTime(now + exhaustion.timeToExhaustion, now)
+    ? clockTime(now + exhaustion.timeToExhaustion, now, dateFormats)
     : null;
   const displayLabel = exhaustion && exhaustion.timeToExhaustion <= 12 * HOUR_MS
     ? `${label} · ${exhaustionAt} (~${durationText(exhaustion.beforeReset)})`
@@ -466,10 +489,12 @@ function trendInfo(metric, provider, remaining, now, t, daily) {
   };
 }
 
-export function metricFacts(metric, provider, now, t, weeklyCapacity) {
+export function metricFacts(metric, provider, now, t, weeklyCapacity, formats = DEFAULT_DATE_FORMATS) {
+  const dateFormats = normalizeDateFormats(formats);
   const remaining = Number(metric?.remaining_percent);
   const validPercent = Number.isFinite(remaining);
   const value = validPercent ? Math.max(0, Math.min(100, remaining)) : 0;
+  const spent = validPercent && remainingIsZero(value);
   const remainingPercentText = validPercent ? formatRemainingPercent(value) : null;
   const remainingTooltipPercent = validPercent
     ? formatProvidedPercent(metric?.remaining_percent, value, provider)
@@ -481,7 +506,7 @@ export function metricFacts(metric, provider, now, t, weeklyCapacity) {
   const resetDate = parsedDate(metric?.resets_at);
   const highlightBefore = resetHighlightThreshold(metric, provider);
   const daily = validPercent ? dailyPaceInfo(metric, provider, value, now) : null;
-  const trend = validPercent ? trendInfo(metric, provider, value, now, t, daily) : null;
+  const trend = validPercent ? trendInfo(metric, provider, value, now, t, daily, dateFormats) : null;
   const isWeeklyMetric = /weekly|week/i.test(quotaLabel);
   const isCodexWeekly = provider === "codex" && isWeeklyMetric;
   const usesWeeklyCapacity = isCodexWeekly
@@ -492,7 +517,7 @@ export function metricFacts(metric, provider, now, t, weeklyCapacity) {
     : value < 100 - CODEX_WEEKLY_MIN_USAGE_PERCENT;
   const hideWeeklyDetails = usesWeeklyCapacity
     && (!validPercent || !weeklyStatusReady);
-  const hideUsageMessages = validPercent && value > 99;
+  const hideUsageMessages = validPercent && (value > 99 || spent);
   const showTrend = !hideWeeklyDetails && !hideUsageMessages && Boolean(trend)
     && roundPoints(trend.headroomDifference) <= 3;
   const showPace = !hideWeeklyDetails && !hideUsageMessages && Boolean(daily)
@@ -502,14 +527,15 @@ export function metricFacts(metric, provider, now, t, weeklyCapacity) {
     validPercent,
     value,
     color: quotaColor(value, t),
-    spent: validPercent && remainingIsZero(value),
+    spent,
     quotaLabel,
-    remainingText: customLabel
-      ?? (validPercent ? `${remainingPercentText} remaining` : "Unavailable"),
+    remainingText: validPercent
+      ? `${remainingPercentText} remaining`
+      : customLabel ?? "Unavailable",
     remainingPercentText,
     unavailableText: validPercent ? `${remainingTooltipPercent} remaining` : "Quota unavailable",
-    reset: resetText(metric?.resets_at, now),
-    resetTooltip: fullDateTime(metric?.resets_at),
+    reset: resetText(metric?.resets_at, now, dateFormats),
+    resetTooltip: fullDateTime(metric?.resets_at, dateFormats),
     urgentReset: Boolean(resetDate && resetDate.getTime() > now
       && resetDate.getTime() - now < COUNTDOWN_SECONDS_THRESHOLD_MS),
     highlightReset: Boolean(resetDate && highlightBefore !== null
@@ -517,8 +543,8 @@ export function metricFacts(metric, provider, now, t, weeklyCapacity) {
       && resetDate.getTime() - now < highlightBefore),
     daily,
     trend,
-    weeklyStatus: usesWeeklyCapacity && validPercent && !remainingIsZero(value)
-      ? weeklyCapacityStatus(weeklyCapacity, t)
+    weeklyStatus: usesWeeklyCapacity && validPercent && !spent
+      ? weeklyCapacityStatus(weeklyCapacity, t, dateFormats)
       : null,
     showPace,
     showTrend,

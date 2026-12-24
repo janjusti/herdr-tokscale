@@ -10,11 +10,14 @@ import {
   providerCardKey,
   parsedDate,
   providerKey,
+  resetCreditAlertColor,
   resetCreditCountdown,
+  resetDurationText,
   shortDate,
   weeklyCapacityInfo,
 } from "./quota.js";
 import { providerStatusPage } from "./status.js";
+import { codexWatchDeadline } from "./codex-reset.js";
 
 const EXHAUSTED_BAR = "#5c1a1a";
 const COLLAPSED_IDENTITY_GAP = 3;
@@ -24,11 +27,21 @@ const COLLAPSED_CARD_HORIZONTAL_INSET = 34;
 const COLLAPSED_TOGGLE_WIDTH = 20;
 const COLLAPSED_STATUS_WIDTH = 14;
 const COLLAPSED_STATUS_GAP = 3;
+const COLLAPSED_PROMISE_WIDTH = 104;
 const PROVIDER_CARD_GAP = 6;
 const PROVIDER_GRIP_INSET = 18;
 const PROVIDER_SLIDE = { duration: 160, easing: "ease-out" };
 const QUOTA_POLLING_TOOLTIP = "Tokscale checks quotas more often while an agent is working.";
 const COMPACT_HEADER_WIDTH = 280;
+
+function codexResetProbabilityColor(chance, t, stale) {
+  if (stale) return t.dim;
+  if (!Number.isFinite(chance)) return t.dim;
+  if (chance >= 70) return t.blocked;
+  if (chance >= 40) return t.ansi3 ?? t.accent;
+  if (chance >= 20) return t.ansi2 ?? t.accent;
+  return t.ansi4 ?? t.accent;
+}
 
 function providerTitle(provider) {
   const knownTitles = {
@@ -626,15 +639,13 @@ function providerWeeklyCapacity(provider, metrics, now, output) {
 function codexWatchWindowText(watch, dateFormats = DEFAULT_DATE_FORMATS) {
   const timeWindow = watch?.window;
   if (!timeWindow) return null;
-  if (timeWindow.label) {
-    return `${timeWindow.label}${timeWindow.timeZone ? ` (${timeWindow.timeZone})` : ""}`;
+  const deadline = codexWatchDeadline(watch);
+  if (deadline) {
+    const label = timeWindow.targetKind === "deadline" ? "By"
+      : timeWindow.targetAt ? "Target" : "Window ends";
+    return `${label} ${fullDateTime(deadline, dateFormats)} (local time)`;
   }
-  if (timeWindow.startAt && timeWindow.endAt) {
-    return `${fullDateTime(timeWindow.startAt, dateFormats)} – ${fullDateTime(timeWindow.endAt, dateFormats)}${timeWindow.timeZone ? ` (${timeWindow.timeZone})` : ""}`;
-  }
-  return timeWindow.targetAt
-    ? `Target ${fullDateTime(timeWindow.targetAt, dateFormats)}${timeWindow.timeZone ? ` (${timeWindow.timeZone})` : ""}`
-    : null;
+  return timeWindow.label || null;
 }
 
 function codexWatchTooltip(watch, dateFormats = DEFAULT_DATE_FORMATS) {
@@ -651,33 +662,22 @@ function codexWatchTooltip(watch, dateFormats = DEFAULT_DATE_FORMATS) {
   ].filter(Boolean).join("\n");
 }
 
-function codexPromiseWindowLabel(watch) {
-  const timeWindow = watch?.window;
-  let label = timeWindow?.label ?? "";
-  if (timeWindow?.timeZone && label.toLowerCase().endsWith(timeWindow.timeZone.toLowerCase())) {
-    label = label.slice(0, -timeWindow.timeZone.length).trim();
-  }
-  const range = label.match(/^(\d{1,2}(?::\d{2})?)\s*(AM|PM)\s*[-–—]\s*(\d{1,2}(?::\d{2})?)\s*(AM|PM)$/i);
-  if (range) {
-    const [, start, startMeridiem, end, endMeridiem] = range;
-    return startMeridiem.toLowerCase() === endMeridiem.toLowerCase()
-      ? `${start}–${end} ${endMeridiem.toUpperCase()}`
-      : `${start} ${startMeridiem.toUpperCase()}–${end} ${endMeridiem.toUpperCase()}`;
-  }
-  if (label) return label.replace(/\s*[-–—]\s*/g, "–").replace(/\s+/g, " ");
-  if (timeWindow?.startAt || timeWindow?.endAt || timeWindow?.targetAt) return "Timed";
+function codexPromiseWindowLabel(watch, now) {
+  const deadline = codexWatchDeadline(watch);
+  if (deadline) return deadline > now ? resetDurationText(deadline, now) : "Time passed";
   if (watch?.pending === "done") return "Awaiting confirmation";
   if (watch?.pending === "on_its_way") return "On its way";
+  if (watch?.window?.label) return watch.window.label;
   return "No time window";
 }
 
-function codexWatchMark(
-  watch, t, id, onOpenResetSource, width = 46, dateFormats = DEFAULT_DATE_FORMATS,
+function codexPromiseMark(
+  watch, t, id, onOpenResetSource, now, width, showCountdown, dateFormats = DEFAULT_DATE_FORMATS,
 ) {
   if (!watch) return null;
-  return div().id(id).flex_none().w(width).text_center().px(3).p(3).rounded(4)
+  return h_flex().id(id).flex_none().w(width).items_center().justify_center().gap(3).px(2).p(3).rounded(4)
     .bg(t.raised).border(1).border_color(t.ansi3 ?? t.accent)
-    .text_size(8).font_semibold().text_color(t.ansi3 ?? t.accent)
+    .text_size(showCountdown ? 9 : 7)
     .cursor_pointer().tooltip(codexWatchTooltip(watch, dateFormats))
     .accessibility_label("Codex reset explicit promise alert")
     .on_mouse_down("left", (_event, cx) => cx.stop_propagation())
@@ -685,12 +685,17 @@ function codexWatchMark(
       cx.stop_propagation();
       onOpenResetSource?.(watch.url);
     })
-    .child("WATCH");
+    .children([
+      div().flex_none().font_semibold().text_color(t.ansi3 ?? t.accent).child("PROMISE"),
+      showCountdown
+        ? div().min_w(0).truncate().text_color(t.foreground).child(codexPromiseWindowLabel(watch, now))
+        : null,
+    ].filter(Boolean));
 }
 
-function codexWatchRow(watch, t, id, onOpenResetSource, dateFormats = DEFAULT_DATE_FORMATS) {
+function codexWatchRow(watch, t, id, onOpenResetSource, now, dateFormats = DEFAULT_DATE_FORMATS) {
   if (!watch) return null;
-  const windowText = codexWatchWindowText(watch, dateFormats);
+  const windowText = codexPromiseWindowLabel(watch, now);
   const tooltip = codexWatchTooltip(watch, dateFormats);
   return h_flex().id(id).min_w(0).items_center().gap(5)
     .px(5).p(4).rounded(4)
@@ -759,10 +764,11 @@ function compactProvider(
         ? h_flex().w(36).items_center().justify_center().child(statusMark)
         : null,
       promiseWatch
-        ? codexWatchMark(promiseWatch, t, `codex-reset-watch-rail-${index}`, onOpenResetSource, 36, dateFormats)
+        ? codexPromiseMark(promiseWatch, t, `codex-reset-promise-rail-${index}`, onOpenResetSource, now, 36, false, dateFormats)
         : null,
       soonCountdown
-        ? div().w(36).text_center().text_size(8).font_semibold().text_color(t.blocked)
+        ? div().w(36).text_center().text_size(8).font_semibold()
+          .text_color(resetCreditAlertColor(soonCredit.expires_at, now, t) ?? t.blocked)
           .tooltip(`Available reset expires in ${soonCountdown} · ${fullDateTime(soonCredit.expires_at, dateFormats)}`)
           .child(`⚠ ${soonCountdown.split(" ")[0]}`)
         : null,
@@ -801,7 +807,7 @@ function fitResetCredits(credits, availableCount, state, creditKeys) {
 
 function resetCreditsRow(
   output, t, now, rowKey, state, onMeasure, forecastState, codexResetWatch, onOpenResetSource,
-  dateFormats = DEFAULT_DATE_FORMATS,
+  onDismissCodexReset, dateFormats = DEFAULT_DATE_FORMATS,
 ) {
   const resetCredits = output?.reset_credits;
   const forecast = forecastState?.data;
@@ -821,6 +827,7 @@ function resetCreditsRow(
     const date = shortDate(credit.expires_at, dateFormats);
     const dateTime = fullDateTime(credit.expires_at, dateFormats);
     const countdown = resetCreditCountdown(credit.expires_at, now);
+    const alertColor = resetCreditAlertColor(credit.expires_at, now, t);
     const label = countdown ? `⚠ Expires in ${countdown}` : date ?? "Reset";
     const tooltip = countdown
       ? `⚠ Available reset expires in ${countdown}${dateTime ? ` · ${dateTime}` : ""}`
@@ -828,11 +835,11 @@ function resetCreditsRow(
     const key = creditKeys[index];
     return div().id(`reset-credit-${rowKey}-${index}`).flex_none()
       .on_size_change((size, cx) => onMeasure("credits", key, size.width, cx))
-      .px(countdown ? 6 : 5).p(countdown ? 4 : 3).rounded(4).bg(t.raised)
-      .when(Boolean(countdown), (el) => el.border(1).border_color(t.blocked))
-      .text_size(countdown ? 10 : 9)
-      .when(Boolean(countdown), (el) => el.font_semibold())
-      .text_color(countdown ? t.blocked : t.foreground)
+      .px(alertColor ? 6 : 5).p(alertColor ? 4 : 3).rounded(4).bg(t.raised)
+      .when(Boolean(alertColor), (el) => el.border(1).border_color(alertColor))
+      .text_size(alertColor ? 10 : 9)
+      .when(Boolean(alertColor), (el) => el.font_semibold())
+      .text_color(alertColor ?? t.foreground)
       .tooltip(tooltip)
       .child(label);
   });
@@ -859,33 +866,66 @@ function resetCreditsRow(
   const forecastStale = forecastAge !== null
     && (forecastAge > 15 * 60 * 1000 || Boolean(forecastState?.error));
   const forecastTooltip = [
-    "Codex reset probability · Codex Reset",
+    "Global reset or new banked reset probability · Codex Reset",
+    "Experimental historical forecast; separate from the promise signal.",
     forecast?.updatedAt ? `Updated ${elapsedText(forecast.updatedAt, now)} ago` : null,
     forecastStale ? "This forecast may be stale." : null,
     forecastState?.error ? `Last refresh failed: ${forecastState.error}` : null,
     "Click to open the forecast source.",
   ].filter(Boolean).join("\n");
-  const probabilityColor = forecastStale ? t.dim : t.accent;
-  const probabilities = isCodex && forecast
-    ? h_flex().flex_none().items_center().gap(4).children([
-      ["24h", forecast.chance24h],
-      ["48h", forecast.chance48h],
-    ].map(([label, chance]) =>
-      h_flex().id(`codex-reset-probability-${rowKey}-${label}`).flex_none()
+  const forecastAvailable = Number.isInteger(forecast?.chance24h) && Number.isInteger(forecast?.chance48h);
+  const resetDetectedAt = forecast?.lastResetAt;
+  const resetDetection = Number.isFinite(resetDetectedAt)
+    && String(resetDetectedAt) !== String(forecastState?.dismissedResetAt ?? "")
+    ? (() => {
+      const age = elapsedText(resetDetectedAt, now);
+      return h_flex().id(`codex-reset-detected-${resetDetectedAt}`).flex_none()
         .items_center().gap(3).px(4).p(3).rounded(4).bg(t.raised)
-        .text_size(8).text_color(probabilityColor).tooltip(forecastTooltip)
-        .cursor_pointer()
+        .text_size(8).text_color(t.done).cursor_pointer()
+        .tooltip([
+          `Codex Reset observed a reset ${age} ago.`,
+          "This reflects the tracker's monitoring accounts, not a reset confirmed on your account.",
+          "Double-click to dismiss until another reset is observed.",
+        ].join("\n"))
+        .accessibility_label(`Reset observed by Codex Reset ${age} ago; double-click to dismiss`)
         .on_mouse_down("left", (_event, cx) => cx.stop_propagation())
-        .on_click((_event, cx) => {
+        .on_click((event, cx) => {
           cx.stop_propagation();
-          onOpenResetSource?.(null);
+          if (event.click_count === 2) onDismissCodexReset?.(resetDetectedAt, cx);
         })
         .children([
-          div().text_color(t.muted).child(label),
-          div().font_semibold().text_color(probabilityColor).child(`${chance}%`),
-        ])))
-    : isCodex && forecastState?.error
-      ? div().flex_none().text_size(8).text_color(t.dim).tooltip(forecastState.error)
+          div().flex_none().font_semibold().text_color(t.done).child("✓"),
+          div().flex_none().text_color(t.foreground).child(`${age} ago`),
+        ]);
+    })()
+    : null;
+  const probabilityChips = [
+    ["24h", forecast?.chance24h],
+    ["48h", forecast?.chance48h],
+  ].map(([label, chance]) => {
+    const percentColor = codexResetProbabilityColor(chance, t, forecastStale);
+    const outline = !forecastStale && Number.isFinite(chance) && chance >= 40;
+    return h_flex().id(`codex-reset-probability-${rowKey}-${label}`).flex_none()
+      .items_center().gap(3).px(4).p(3).rounded(4).bg(t.raised)
+      .when(outline, (el) => el.border(1).border_color(percentColor))
+      .text_size(8).tooltip(forecastTooltip)
+      .cursor_pointer()
+      .on_mouse_down("left", (_event, cx) => cx.stop_propagation())
+      .on_click((_event, cx) => {
+        cx.stop_propagation();
+        onOpenResetSource?.(null);
+      })
+      .children([
+        div().text_color(t.muted).child(label),
+        div().font_semibold().text_color(percentColor).child(`${chance}%`),
+      ]);
+  });
+  const probabilities = isCodex && !promiseWatch && forecastAvailable
+    ? h_flex().flex_none().items_center().gap(4)
+      .children(probabilityChips)
+    : isCodex && !promiseWatch && (forecast || forecastState?.error)
+      ? div().flex_none().text_size(8).text_color(t.dim)
+        .tooltip(forecastState?.error ?? "Combined global or new banked reset forecast unavailable from Codex Reset.")
         .child("Forecast unavailable")
       : null;
   const creditList = availableCount > 0
@@ -895,10 +935,10 @@ function resetCreditsRow(
       .children(items)
     : null;
   const promise = promiseWatch
-    ? h_flex().id(`codex-reset-promise-${rowKey}`).flex_none().max_w(82)
-      .items_center().gap(3).px(3).p(2).rounded(4)
+    ? h_flex().id(`codex-reset-promise-${rowKey}`).flex_none().max_w(150)
+      .items_center().gap(4).px(5).p(3).rounded(4)
       .bg(t.raised).border(1).border_color(t.ansi3 ?? t.accent)
-      .text_size(7).cursor_pointer().tooltip(codexWatchTooltip(promiseWatch, dateFormats))
+      .text_size(9).cursor_pointer().tooltip(codexWatchTooltip(promiseWatch, dateFormats))
       .accessibility_label("Explicit Codex reset promise, not confirmed reset")
       .on_mouse_down("left", (_event, cx) => cx.stop_propagation())
       .on_click((_event, cx) => {
@@ -907,13 +947,14 @@ function resetCreditsRow(
       })
       .children([
         div().flex_none().font_semibold().text_color(t.ansi3 ?? t.accent).child("PROMISE"),
-        div().min_w(0).max_w(44).truncate().text_color(t.foreground)
-          .child(codexPromiseWindowLabel(promiseWatch)),
+        div().min_w(0).max_w(84).truncate().text_color(t.foreground)
+          .child(codexPromiseWindowLabel(promiseWatch, now)),
       ])
     : null;
 
   return h_flex().items_center().gap(6).children([
     div().flex_none().text_size(9).text_color(t.muted).child("Resets:"),
+    resetDetection,
     creditList,
     promise,
     probabilities,
@@ -1030,7 +1071,7 @@ function providerCard(
   output, index, t, now, resetCreditState, onResetCreditMeasure, onCardMeasure, status, onOpenStatus,
   cardKey, collapsed, summaryBelow, onToggleProviderCard, onSummaryMeasure,
   collapsedMetrics, onToggleMetric, dragging, onStartDrag,
-  codexResetForecast, codexResetWatch, codexResetFreshWatch, onOpenResetSource,
+  codexResetForecast, codexResetWatch, codexResetFreshWatch, onOpenResetSource, onDismissCodexReset,
   dateFormats = DEFAULT_DATE_FORMATS,
 ) {
   const provider = providerKey(output);
@@ -1064,9 +1105,10 @@ function providerCard(
     ]);
   const cardActions = h_flex().flex_none().items_center().gap(3).children([
     providerStatusMark(status, t, now, `card-${index}`, provider, onOpenStatus, false, dateFormats),
-    promiseWatch
-      ? codexWatchMark(
-        promiseWatch, t, `codex-reset-watch-collapsed-${cardKey}`, onOpenResetSource, 46, dateFormats,
+    collapsed && promiseWatch
+      ? codexPromiseMark(
+        promiseWatch, t, `codex-reset-promise-collapsed-${cardKey}`, onOpenResetSource,
+        now, COLLAPSED_PROMISE_WIDTH, true, dateFormats,
       )
       : null,
     div().id(`provider-card-toggle-${cardKey}`).w(20).h(20).flex_none()
@@ -1143,6 +1185,7 @@ function providerCard(
         provider === "codex" ? codexResetForecast : null,
         provider === "codex" ? codexResetWatch : null,
         onOpenResetSource,
+        onDismissCodexReset,
         dateFormats,
       )
       : null,
@@ -1334,7 +1377,7 @@ export function verticalPanel({
     );
     const watchRow = provider === "codex" && codexResetFreshWatch
       ? [codexWatchRow(
-        codexResetFreshWatch, t, `codex-reset-watch-reduced-${outputIndex}`, onOpenResetSource, dateFormats,
+        codexResetFreshWatch, t, `codex-reset-watch-reduced-${outputIndex}`, onOpenResetSource, now, dateFormats,
       )]
       : [];
     return [...watchRow, ...(metrics.length
@@ -1431,7 +1474,7 @@ export function compactPanel({
 
 export function fullPanel({
   t, now, outputs, loading, error, activeMode, updatedAt, width, canToggleMode, providerStatuses, dateFormats,
-  codexResetForecast, codexResetWatch, codexResetFreshWatch, onOpenResetSource,
+  codexResetForecast, codexResetWatch, codexResetFreshWatch, onOpenResetSource, onDismissCodexReset,
   updateState, onRefresh, onOpenSettings, onOpenStatus, onInstallUpdate, onDeferUpdate,
   onToggleMode, onSize, onCardMeasure, resetCreditLayouts, onResetCreditMeasure,
   collapsedCards, collapsedSummaryWidths, collapsedMetrics, onToggleProviderCard, onToggleMetric,
@@ -1507,7 +1550,7 @@ export function fullPanel({
     const hasWatch = card.provider === "codex" && Boolean(codexResetFreshWatch);
     const actionsWidth = COLLAPSED_TOGGLE_WIDTH
       + (hasStatus ? COLLAPSED_STATUS_WIDTH + COLLAPSED_STATUS_GAP : 0)
-      + (hasWatch ? 46 + COLLAPSED_ACTION_GAP : 0);
+      + (hasWatch ? COLLAPSED_PROMISE_WIDTH + COLLAPSED_ACTION_GAP : 0);
     const requiredWidth = COLLAPSED_CARD_HORIZONTAL_INSET
       + (hasProviderGrip ? PROVIDER_GRIP_INSET : 0)
       + titleWidth + COLLAPSED_CONTENT_GAP + summaryWidth
@@ -1590,6 +1633,7 @@ export function fullPanel({
             codexResetWatch,
             codexResetFreshWatch,
             onOpenResetSource,
+            onDismissCodexReset,
             dateFormats,
           );
         }, onUpdateDrag)

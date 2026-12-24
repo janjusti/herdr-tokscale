@@ -14,6 +14,7 @@ const DURATION_DETAIL_LIMIT_MS = 3 * DAY_MS;
 const RESET_CLOCK_BEFORE_MS = DAY_MS;
 export const COUNTDOWN_SECONDS_THRESHOLD_MS = 10 * MINUTE_MS;
 const RESET_CREDIT_ALERT_MS = 5 * DAY_MS;
+const RESET_CREDIT_URGENT_MS = 2 * DAY_MS;
 const MONTH_CYCLE_MS = 30 * DAY_MS;
 const DAILY_PACE_HIDE_ABOVE_PP_PER_DAY = 3;
 const CODEX_WEEKLY_USE_MORE_INDEX = 1.1;
@@ -86,8 +87,7 @@ function normalizeDateFormats(value = DEFAULT_DATE_FORMATS) {
   };
 }
 
-function resetText(value, now, formats = DEFAULT_DATE_FORMATS) {
-  const dateFormats = normalizeDateFormats(formats);
+export function resetDurationText(value, now) {
   const date = parsedDate(value);
   if (!date) return null;
   const remainingMs = date.getTime() - now;
@@ -104,6 +104,15 @@ function resetText(value, now, formats = DEFAULT_DATE_FORMATS) {
     const minutes = totalMinutes % 60;
     text = `${days > 0 ? `${days}d` : ""}${hours}h${minutes}m`;
   }
+  return text;
+}
+
+function resetText(value, now, formats = DEFAULT_DATE_FORMATS) {
+  const dateFormats = normalizeDateFormats(formats);
+  const date = parsedDate(value);
+  if (!date) return null;
+  const remainingMs = date.getTime() - now;
+  const text = resetDurationText(value, now);
   const remainingDays = Math.floor(remainingMs / DAY_MS);
   if (remainingDays >= 1 && remainingDays <= WEEK_DAYS) {
     const dateText = remainingMs > DAY_MS
@@ -132,6 +141,15 @@ export function resetCreditCountdown(value, now) {
   const hours = Math.floor((totalMinutes % (24 * 60)) / 60);
   const minutes = totalMinutes % 60;
   return days > 0 ? `${days}d` : `${hours}h${minutes}m`;
+}
+
+export function resetCreditAlertColor(value, now, t) {
+  const date = parsedDate(value);
+  if (!date) return null;
+  const remainingMs = date.getTime() - now;
+  if (remainingMs <= 0 || remainingMs >= RESET_CREDIT_ALERT_MS) return null;
+  if (remainingMs < RESET_CREDIT_URGENT_MS) return t.blocked;
+  return t.ansi3 ?? t.accent;
 }
 
 export function resetCountdownDeadlines(outputs) {

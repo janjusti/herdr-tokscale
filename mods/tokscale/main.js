@@ -32,7 +32,7 @@ import {
   verticalPanel,
 } from "./rows.js";
 import { pollProviderStatus, providerStatusPage, STATUS_PROVIDERS } from "./status.js";
-import { activeCodexResetWatch, pollCodexResetForecast } from "./codex-reset.js";
+import { activeCodexResetWatch, codexWatchDeadline, pollCodexResetForecast } from "./codex-reset.js";
 import {
   checkTokscaleUpdate,
   beginTokscaleUpdateCheck,
@@ -50,6 +50,7 @@ import { resolveDateLocale } from "./locale.js";
 const TICK_MS = 60 * 1000;
 const ACTIVE_REFRESH_MS = 60 * 1000;
 const IDLE_REFRESH_MS = 5 * 60 * 1000;
+const CODEX_RESET_DISMISSED_KEY = "tokscale.codex-reset.dismissed-at";
 const DATE_LOCALE_FIELDS = ["dateLocale", "timeLocale", "weekdayLocale"];
 const FULL_PANEL_SIZE_BUFFER = 20;
 const PROVIDER_DRAG_THRESHOLD = 4;
@@ -179,6 +180,11 @@ export default class Tokscale extends View {
     this.providerStatuses = {};
     this.codexResetForecast = { data: null, error: null, checkedAt: null };
     this.codexResetBusy = false;
+    try {
+      this.dismissedCodexResetAt = localStorage.getItem(CODEX_RESET_DISMISSED_KEY);
+    } catch {
+      this.dismissedCodexResetAt = null;
+    }
     this.updateState = readTokscaleUpdateState();
     const savedSettings = readTokscaleSettings();
     if (this.settingsOverlay && !checking()) {
@@ -435,6 +441,7 @@ export default class Tokscale extends View {
         const state = await pollCodexResetForecast(cx);
         if (this.codexResetForecast !== state) {
           this.codexResetForecast = state;
+          this.scheduleResetCountdown(cx);
           cx.notify();
         }
       } catch (error) {
@@ -447,6 +454,17 @@ export default class Tokscale extends View {
         this.codexResetBusy = false;
       }
     });
+  }
+
+  dismissCodexReset(resetAt, cx) {
+    const value = String(resetAt);
+    try {
+      localStorage.setItem(CODEX_RESET_DISMISSED_KEY, value);
+    } catch {
+      // The notice still dismisses for this copy when storage is unavailable.
+    }
+    this.dismissedCodexResetAt = value;
+    cx.notify();
   }
 
   refreshProviderStatuses(cx) {
@@ -478,7 +496,11 @@ export default class Tokscale extends View {
     this.resetCountdownTimer?.cancel();
     this.resetCountdownTimer = null;
     const now = Date.now();
-    const deadlines = resetCountdownDeadlines(this.outputs);
+    const countdownDeadlines = () => {
+      const deadline = codexWatchDeadline(activeCodexResetWatch(this.codexResetForecast));
+      return [...resetCountdownDeadlines(this.outputs), ...(Number.isFinite(deadline) ? [deadline] : [])];
+    };
+    const deadlines = countdownDeadlines();
     const hasCountdownInSeconds = deadlines.some((deadline) => {
       const remaining = deadline - now;
       return remaining > 0 && remaining < COUNTDOWN_SECONDS_THRESHOLD_MS;
@@ -487,7 +509,7 @@ export default class Tokscale extends View {
     if (hasCountdownInSeconds) {
       this.resetCountdownTimer = cx.timer.every(1000, (cx) => {
         const now = Date.now();
-        const stillCountingInSeconds = resetCountdownDeadlines(this.outputs).some((deadline) => {
+        const stillCountingInSeconds = countdownDeadlines().some((deadline) => {
           const remaining = deadline - now;
           return remaining > 0 && remaining < COUNTDOWN_SECONDS_THRESHOLD_MS;
         });
@@ -834,11 +856,15 @@ export default class Tokscale extends View {
       activeMode: this.refreshInterval === ACTIVE_REFRESH_MS,
       updatedAt: this.updatedAt,
       providerStatuses: this.providerStatuses,
-      codexResetForecast: this.codexResetForecast,
+      codexResetForecast: {
+        ...this.codexResetForecast,
+        dismissedResetAt: this.dismissedCodexResetAt,
+      },
       codexResetWatch: activeCodexResetWatch(this.codexResetForecast, now),
       codexResetFreshWatch: activeCodexResetWatch(this.codexResetForecast, now, true),
       onOpenStatus: (provider) => this.openProviderStatus(provider),
       onOpenResetSource: (url) => this.openCodexResetSource(url),
+      onDismissCodexReset: (resetAt, cx) => this.dismissCodexReset(resetAt, cx),
       updateState: this.updateState,
       updateMode: this.updateMode,
       canToggleMode: allOutputs.length > 0 && Boolean(findModNode(tree, installedTokscaleModName(tree))?.id),
